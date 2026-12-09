@@ -16,7 +16,7 @@ use crate::state::Shared;
 use crate::{NAME, caller, tools};
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 3] = ["create_puppet", "list_puppets", "delete_puppet"];
+pub const NAMES: [&str; 4] = ["create_puppet", "list_puppets", "get_puppet_arguments", "delete_puppet"];
 
 /// Every tool, as `tools/list` states them.
 pub fn all() -> Vec<Tool> {
@@ -24,19 +24,23 @@ pub fn all() -> Vec<Tool> {
         tool::<tools::Create>(
             "create_puppet",
             "Make a puppet for the agent that calls this: an agent with no model, which does nothing of its own and only what the agent that made it has it do, through this tool. To everything else on the daemon it is an agent like any other: it is served tools, sent messages and asked for decisions. \
-             A puppet has no name: it is known by its `mode` and the `index` this answers. `mode` is required, and is how it is kept running: `eager`, always, so that it is reached at any time and may begin a run of its own; or `lazy`, only while something holds it, as when it is sent a message, so that it is reached only during a run. \
-             `dependencies` is the tools it depends on, each a dependency template; the daemon deploys them for it and serves them to it. Two puppets made with the same mode, dependencies and extras are agents of one template, and share any tool among them that is shared by template. A puppet has 128 MiB of memory and 256 MiB of disk: `extra_memory` and `extra_disk` are bytes beyond those, 0 where absent. None of these can be changed afterwards. \
-             Answers `mode` and `index`, which together name the puppet to every tool here: the index counts the calling agent's puppets of that mode from 0, and is never used again; `agent`, the puppet's `template` and `index` on the daemon, which is another number; and `memory` and `disk`, what it has in all, in bytes.",
+             `mode` is required, and is how it is kept running: `eager`, always, so that it is reached at any time and may begin a run of its own; or `lazy`, only while something holds it, as when it is sent a message, so that it is reached only during a run. \
+             `dependencies` is the tools it depends on, each a dependency template; the daemon deploys them for it and serves them to it. A puppet has 128 MiB of memory and 256 MiB of disk: `extra_memory` and `extra_disk` are bytes beyond those, 0 where absent. None of these can be changed afterwards. \
+             Answers `template` and `index`, which together name the puppet to every tool here, as they name it on the daemon: the template is an id, and the index counts the agents of that template. Two puppets made with the same mode, dependencies and extras are of one template, and share any tool among them that is shared by template; made with any of them different, they are of two. It answers also `mode`, and `memory` and `disk`, what the puppet has in all, in bytes.",
         ),
         tool::<tools::List>(
             "list_puppets",
-            "The puppets the calling agent made, and no other agent's, as `puppets`, the eager ones first and each mode's by `index`: each with `mode`, `eager` or `lazy`, and `index`, which together name it; `agent`, its `template` and `index` on the daemon, or null where it was not made whole; `memory` and `disk`, in bytes; `dependencies`, the digests of the images it depends on; `created`; and `status`, `created`, or `creating` for one that was not made whole. \
+            "The puppets the calling agent made, and no other agent's, as `puppets`, by `template` and by `index` in each: each with `template` and `index`, which together name it; `mode`, `eager` or `lazy`; `memory` and `disk`, in bytes; and `created`. What a puppet was made with is not listed: `get_puppet_arguments` answers it. \
              Each has also what the daemon says of it at this moment, where it said: `running`, whether its container is up, and `in_run`, whether it is in a run. A puppet is deleted only while `in_run` is false. \
-             `mode` lists only the puppets of that mode. `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again, with `mode`, and `after` the last `index` answered. `before` asks for the page that ends just before one. `after` and `before` are taken only with `mode`.",
+             `template` lists only the puppets of that template. `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again, with `template`, and `after` the last `index` answered. `before` asks for the page that ends just before one. `after` and `before` are taken only with `template`.",
         ),
-        tool::<tools::Delete>(
+        tool::<tools::One>(
+            "get_puppet_arguments",
+            "The arguments a puppet the calling agent made was made with, by its `template` and `index` as `list_puppets` gives them. Answers `arguments`: `puppeteer`, this tool as the puppet declares it, and `dependencies`, the tools it depends on beside, each a dependency template in full. They are the template's, so every puppet of one template has the same.",
+        ),
+        tool::<tools::One>(
             "delete_puppet",
-            "Delete a puppet the calling agent made, by its `mode` and `index` as `list_puppets` gives them: its container is stopped, an eager one's as a lazy one's, and it is gone from the daemon, with any tool that was its alone. It cannot be undone, and its index is not used again. \
+            "Delete a puppet the calling agent made, by its `template` and `index` as `list_puppets` gives them: its container is stopped, an eager one's as a lazy one's, and it is gone from the daemon, with any tool that was its alone. It cannot be undone. \
              A puppet is deleted only while it is in no run: one that is in a run is this tool's error, and nothing is done. Answers `deleted`, true.",
         ),
     ]
@@ -51,6 +55,7 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObje
         Ok(match name {
             "create_puppet" => tools::create(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "list_puppets" => tools::list(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "get_puppet_arguments" => tools::arguments(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "delete_puppet" => tools::delete(state, caller::agent(meta)?, parameters(arguments)?).await?,
             _ => return Err(format!("there is no tool named {name}")),
         })

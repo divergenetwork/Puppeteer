@@ -13,7 +13,7 @@ use tokio::sync::OnceCell;
 
 /// Every statement that makes the tables, in order; each `if not
 /// exists`, so ensuring it again changes nothing.
-const STATEMENTS: [&str; 2] = crate::puppets::STATEMENTS;
+const STATEMENTS: [&str; 1] = [crate::puppets::STATEMENT];
 
 /// How many connections the pool has at most.
 const CONNECTIONS: u32 = 8;

@@ -57,16 +57,16 @@ disk, a mount or an exposure cannot say which tool it is.
 
 | tool | what it does |
 |---|---|
-| `create_puppet` | makes a puppet for the calling agent: `mode` (`eager` or `lazy`), and optionally `dependencies`, `extra_memory`, `extra_disk`. It answers the puppet's `index` |
+| `create_puppet` | makes a puppet for the calling agent: `mode` (`eager` or `lazy`), and optionally `dependencies`, `extra_memory`, `extra_disk`. It answers the puppet's `template` and `index` |
 | `list_puppets` | the calling agent's puppets, with whether each is running and whether it is in a run |
-| `delete_puppet` | deletes one, by its `mode` and `index` |
+| `get_puppet_arguments` | what one was made with: this tool, and the tools it depends on |
+| `delete_puppet` | deletes one, by its `template` and `index` |
 
-- **A puppet has no name.** It is known by its mode and its index:
-  each agent's eager puppets are numbered from 0 as they are made, and
-  its lazy ones are too, and an index is never used again. That index
-  is this tool's. The number the daemon gives a puppet is another: it
-  counts the agents of one template, and puppets made with different
-  dependencies or extras are of different templates.
+- **A puppet has no name.** It is known as the daemon knows it: by its
+  template's id and its index among the agents of that template. Two
+  puppets made with the same mode, dependencies and extras are of one
+  template; made with any of them different, they are of two, and
+  each template counts from 0.
 - **A puppet's dependencies** are the tools it depends on, each a
   dependency template. The daemon deploys them for the puppet and
   serves them to it. Two puppets made with the same mode, dependencies
@@ -80,7 +80,7 @@ disk, a mount or an exposure cannot say which tool it is.
 ## What it keeps
 
 Whose each puppet is, in its own database: the agent that made it, its
-mode and its index, and where the daemon has it.
+template and its index, and what it was made with.
 
 ## What it needs
 
