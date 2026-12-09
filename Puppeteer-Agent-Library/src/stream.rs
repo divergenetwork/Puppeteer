@@ -137,7 +137,8 @@ async fn dial(state: &Shared) -> Result<WebSocketStream<DuplexStream>, String> {
 ///    what happens to the run, and every answer.
 /// 2. **A command is answered once.** `emit`, `end` and `autonomous`
 ///    are done here, one after another, in the order they arrive. An
-///    MCP command is a task of its own, answered when it is done.
+///    MCP command is a task of its own, answered when it is done, and
+///    `autonomous` is answered when a run begins.
 /// 3. **The lazy puppet ends the stream** when no run is open, no MCP
 ///    command is in flight and nothing waits to be said.
 /// 4. **The stream's end leaves the run as it is.** The next stream's
@@ -190,14 +191,20 @@ pub(crate) async fn session<S: AsyncRead + AsyncWrite + Unpin>(state: &Shared, m
     let _ = tokio::time::timeout(CLOSING, async { while let Some(Ok(_)) = socket.next().await {} }).await;
 }
 
-/// One command, read and done: its answer, or `None` for an MCP
-/// command, whose answer comes from its task. The rules:
+/// One command, read and done: its answer, or `None` for a command
+/// answered later: an MCP command, whose answer comes from its task,
+/// and `autonomous`, whose answer comes when a run begins. The rules:
 ///
 /// 1. Text that is no JSON object with an `id` cannot be answered, and
 ///    is not.
 /// 2. A command that cannot be read is answered with why. A chunk
 ///    that is not a chunk is such a command: it is never said.
 /// 3. The lazy puppet refuses `autonomous`.
+/// 4. The eager puppet asks the proxy for a run of its own, and the
+///    command is answered when a run begins, and not before: see
+///    [`runs`](crate::runs). It waits for as long as that takes. One
+///    that arrives while a run is open, and one the proxy refuses, are
+///    answered at once, with why.
 async fn command(state: &Shared, text: &str, commands: &mut JoinSet<Up>) -> Option<Up> {
     // Rule 1.
     let value: Value = serde_json::from_str(text).ok()?;
@@ -213,7 +220,19 @@ async fn command(state: &Shared, text: &str, commands: &mut JoinSet<Up>) -> Opti
         Down::End { run, .. } => Some(Up::answer(id, done(if state.runs.end(&run, Cause::End).await { Ok(()) } else { Err(format!("no run {run} is open")) }))),
         // Rule 3.
         Down::Autonomous { .. } if state.mode == Mode::Lazy => Some(Up::answer(id, Err("a lazy puppet begins no run of its own".to_string()))),
-        Down::Autonomous { .. } => Some(Up::answer(id, done(state.client.autonomous().await.map_err(|error| error.to_string())))),
+        // Rule 4.
+        Down::Autonomous { .. } => {
+            if let Err(why) = state.runs.await_own(&id).await {
+                return Some(Up::answer(id, Err(why)));
+            }
+            match state.client.autonomous().await {
+                Ok(()) => None,
+                Err(error) => {
+                    state.runs.forget_own(&id).await;
+                    Some(Up::answer(id, Err(format!("the puppet could not ask for a run of its own: {error}"))))
+                }
+            }
+        }
         Down::ListTools { params, .. } => {
             let state = state.clone();
             commands.spawn(async move { Up::answer(id, mcp::list_tools(&state.client, params).await) });

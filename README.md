@@ -17,9 +17,9 @@ more. There are two because how an agent is kept running is its
 image's to say, and no template says another.
 
 **The tool makes, lists and deletes puppets, has one make an MCP
-exchange, and has one say something in its run.** It does not yet keep
-what a puppet is handed or say it back, end a run, or have an eager
-puppet begin one. The two puppets are whole.
+exchange, has one say something in its run, ends a run, and has an
+eager puppet begin one of its own.** It does not yet keep what a puppet
+is handed, or have the puppet say it back. The two puppets are whole.
 
 ## The tool
 
@@ -44,6 +44,8 @@ agent that declares it so, and each agent has its own puppets there.
 | `send_refusal` | has a puppet say text, as a refusal |
 | `send_structured_decision` | has a puppet answer the decision it was handed |
 | `send_notification` | has a puppet put a note in its run, never a fatal one |
+| `end_run` | ends the run a puppet is in |
+| `start_autonomous_run` | has an eager puppet begin a run of its own, and answers when it has |
 
 A puppet has no name: it is known as the daemon knows it, by its
 template's id and its index among the agents of that template.
@@ -59,6 +61,10 @@ template's id and its index among the agents of that template.
 **Every `send_` tool says one chunk in the run the puppet is in.** A puppet in no run is its error, and nothing is said. None of them ends the run.
 
 **`send_structured_decision` is said only as the answer to one.** The puppet's run is one it was handed a structured decision for, the answers are held to that decision's questions, and they are said once. Anything else is its error, and nothing is said.
+
+**A run stays open until `end_run` ends it.** A puppet ends none itself.
+
+**Only an eager puppet begins a run of its own, and only from no run.** `start_autonomous_run` answers when the puppet is in that run, with no time limit, and is an error where another run began first.
 
 A puppet is deleted only while it is in no run. An eager puppet is
 deleted as a lazy one is: the daemon keeps it running no longer, and
@@ -118,7 +124,7 @@ and gets exactly one `answer`:
 |---|---|---|
 | `emit` | `run`, `chunk` | says that chunk in that run |
 | `end` | `run` | ends that run |
-| `autonomous` | | eager: asks for a run of its own. Lazy: refuses |
+| `autonomous` | | eager: asks for a run of its own, and answers when a run begins. Lazy: refuses |
 | `list_tools` | `params`, optional | MCP `tools/list`, as itself |
 | `call_tool` | `params` | MCP `tools/call`, as itself |
 | `list_resources` | `params`, optional | MCP `resources/list`, as itself |
@@ -126,6 +132,9 @@ and gets exactly one `answer`:
 
 `emit`, `end` and `autonomous` are done in the order they arrive. The
 MCP commands run beside each other, and are answered as each is done.
+`autonomous` is answered when a run begins, however long that takes:
+`ok` where it is the puppet's own, and an error where another run
+began instead.
 
 ## Releasing
 

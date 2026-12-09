@@ -16,10 +16,16 @@
 //! 3. **`emit`, `end` and `autonomous` are done in the order they
 //!    arrive.** An MCP command runs beside whatever else is running,
 //!    and is answered when it is done: answers come in any order.
-//! 4. **The puppet says nothing of its own.** A run's stream carries
+//! 4. **`autonomous` is answered when a run begins**, however long
+//!    that takes, and with no time limit: `ok`, with the run's id as
+//!    `run`, where the run that begins is the puppet's own; an error
+//!    where another run begins instead, where a run is open already,
+//!    or where the run could not be asked for. The run of its own is
+//!    told by a `run` before the answer.
+//! 5. **The puppet says nothing of its own.** A run's stream carries
 //!    the chunks of the `emit` commands and no other, and ends at an
 //!    `end` command and not before.
-//! 5. **MCP's own shapes pass through unchanged**: a command's
+//! 6. **MCP's own shapes pass through unchanged**: a command's
 //!    `params` are the MCP request's, and its answer's `ok` is the MCP
 //!    result.
 
@@ -144,7 +150,8 @@ pub enum Down {
         run: String,
     },
     /// Begin a run of the puppet's own. The eager puppet asks the
-    /// proxy for one; the lazy puppet refuses.
+    /// proxy for one, and answers when a run begins; the lazy puppet
+    /// refuses.
     Autonomous {
         /// The command's id.
         id: String,

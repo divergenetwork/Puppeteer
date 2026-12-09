@@ -13,10 +13,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::state::Shared;
-use crate::{NAME, caller, commands, say, tools};
+use crate::{NAME, caller, commands, runs, say, tools};
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 15] = [
+pub const NAMES: [&str; 17] = [
     "create_puppet",
     "list_puppets",
     "get_puppet_arguments",
@@ -32,6 +32,8 @@ pub const NAMES: [&str; 15] = [
     "send_refusal",
     "send_structured_decision",
     "send_notification",
+    "end_run",
+    "start_autonomous_run",
 ];
 
 /// Every tool, as `tools/list` states them.
@@ -108,6 +110,14 @@ pub fn all() -> Vec<Tool> {
             "send_notification",
             "Have a puppet the calling agent made put a notification in the run it is in: `message`, any JSON, for whoever reads its log. It is never a fatal one, which would be the run's last word. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
         ),
+        tool::<tools::One>(
+            "end_run",
+            "End the run a puppet the calling agent made is in. `template` and `index` name the puppet, as `list_puppets` gives them. A puppet ends no run itself: a run stays open, and the puppet in it, until this ends it. Whoever watches the run sees it end, and the puppet may then be deleted, be handed its next message, or begin a run of its own. A puppet that is in no run is this tool's error. Answers `ended`, true.",
+        ),
+        tool::<tools::One>(
+            "start_autonomous_run",
+            "Have an eager puppet the calling agent made begin a run of its own: a run nobody handed it anything for, in which it may then be had to say things and call tools. `template` and `index` name the puppet. A lazy puppet, and a puppet that is in a run already, are this tool's error, and the puppet is asked nothing. It answers when the puppet is in that run, and waits for as long as that takes, with no time limit. Where another run begins first, because a message or a decision reached the puppet before its own run did, or where the puppet could not ask for one, that is this tool's error: the puppet is in no run of its own, and `list_puppets` says what it is in. Answers `started`, true.",
+        ),
     ]
 }
 
@@ -133,6 +143,8 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObje
             "send_refusal" => say::refusal(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "send_structured_decision" => say::structured_decision(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "send_notification" => say::notification(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "end_run" => runs::end(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "start_autonomous_run" => runs::start_autonomous(state, caller::agent(meta)?, parameters(arguments)?).await?,
             _ => return Err(format!("there is no tool named {name}")),
         })
     }

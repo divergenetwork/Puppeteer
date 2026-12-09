@@ -16,9 +16,17 @@
 //!    open: the proxy keeps it, and starts the next run on it.
 //! 4. **What is said of a run with no stream open is not lost**: the
 //!    next stream's hello states the open run in full.
+//! 5. **A run of the puppet's own that was asked for is answered when
+//!    a run begins.** The command that asked waits, for as long as it
+//!    takes: its answer is that the run began, where the run that
+//!    begins is the puppet's own, and that another began instead,
+//!    where it is not. One asked for while a run is open is refused at
+//!    once. A command that waits when its stream ends is answered by
+//!    nobody: whoever sent it sees the stream end.
 
 use diverge_sdk::container_proxy::inside::agent::run::request::{Message, Request};
 use diverge_sdk::provider::endpoints::containers::agents::run::server::response::AgenticLoopChunk;
+use serde_json::json;
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::protocol::{Cause, Mode, Open, Up};
@@ -45,6 +53,9 @@ struct Inner {
     run: Option<Run>,
     /// The stream to the tool, while one is open.
     up: Option<mpsc::UnboundedSender<Up>>,
+    /// The commands that asked for a run of the puppet's own and wait
+    /// for a run to begin, each by its id: rule 5.
+    waiting: Vec<String>,
 }
 
 /// The open run.
@@ -87,6 +98,18 @@ impl Runs {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (out, chunks) = mpsc::channel(HELD);
         inner.tell(Up::Run { id: id.clone(), request: request.clone() });
+        // Rule 5: told after the run is, so whoever is answered knows
+        // of the run already.
+        for command in std::mem::take(&mut inner.waiting) {
+            inner.tell(Up::answer(
+                command,
+                match &request {
+                    Request::Autonomous => Ok(json!({ "run": id })),
+                    Request::Chat { .. } => Err("a chat run began before the run of the puppet's own did, so the puppet is in that run and not in one of its own".to_string()),
+                    Request::StructuredDecisions(_) => Err("a structured decision's run began before the run of the puppet's own did, so the puppet is in that run and not in one of its own".to_string()),
+                },
+            ));
+        }
         inner.run = Some(Run { told: Open { id: id.clone(), request, enqueued: Vec::new() }, out });
         self.open.send_replace(true);
         Some((id, chunks))
@@ -139,9 +162,30 @@ impl Runs {
         (up, said)
     }
 
-    /// The stream to the tool is over.
+    /// The stream to the tool is over. What waited on it is answered
+    /// by nobody: rule 5.
     pub async fn detach(&self) {
-        self.inner.lock().await.up = None;
+        let mut inner = self.inner.lock().await;
+        inner.up = None;
+        inner.waiting.clear();
+    }
+
+    /// The command `command` asks for a run of the puppet's own, and
+    /// waits for a run to begin: rule 5. An error is a run open
+    /// already, and nothing waits.
+    pub async fn await_own(&self, command: &str) -> Result<(), String> {
+        let mut inner = self.inner.lock().await;
+        if inner.run.is_some() {
+            return Err("the puppet is in a run already, and begins one of its own only from none".to_string());
+        }
+        inner.waiting.push(command.to_string());
+        Ok(())
+    }
+
+    /// The command `command` waits no longer: the run it asked for
+    /// could not be asked for.
+    pub async fn forget_own(&self, command: &str) {
+        self.inner.lock().await.waiting.retain(|waiting| waiting != command);
     }
 }
 
@@ -182,6 +226,34 @@ mod tests {
             assert_eq!(said.recv().await, Some(Up::Ended { run: id.clone(), cause: Cause::End }));
             assert!(!runs.end(&id, Cause::Dropped).await);
             assert!(!*runs.watch().borrow());
+        });
+    }
+
+    #[test]
+    fn a_run_of_its_own_is_answered_when_a_run_begins() {
+        tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
+            let runs = Runs::default();
+            let (_up, mut said) = runs.attach(Mode::Eager).await;
+            assert!(matches!(said.recv().await, Some(Up::Hello { run: None, .. })));
+            // Two ask and wait; the run of its own begins, and both are told, after the run is.
+            assert_eq!(runs.await_own("1").await, Ok(()));
+            assert_eq!(runs.await_own("2").await, Ok(()));
+            let (id, _chunks) = runs.begin(Request::Autonomous).await.expect("a run");
+            assert!(matches!(said.recv().await, Some(Up::Run { request: Request::Autonomous, .. })));
+            for command in ["1", "2"] {
+                assert_eq!(said.recv().await, Some(Up::answer(command.to_string(), Ok(json!({ "run": id })))));
+            }
+            // In a run, nothing is asked for, and nothing waits.
+            assert!(runs.await_own("3").await.is_err());
+            assert!(runs.end(&id, Cause::End).await);
+            assert!(matches!(said.recv().await, Some(Up::Ended { .. })));
+            // Another run begins first: whoever waited is told it did not happen.
+            assert_eq!(runs.await_own("4").await, Ok(()));
+            let (_chat, _chunks) = runs.begin(Request::Chat { messages: vec![message("a")] }).await.expect("a run");
+            assert!(matches!(said.recv().await, Some(Up::Run { .. })));
+            assert!(matches!(said.recv().await, Some(Up::Answer { id, outcome: crate::protocol::Outcome::Error(why) }) if id == "4" && why.contains("a chat run began")));
+            // One that could not be asked for waits no longer.
+            runs.forget_own("4").await;
         });
     }
 }

@@ -72,6 +72,8 @@ disk, a mount or an exposure cannot say which tool it is.
 | `send_refusal` | has a puppet say text, as a refusal |
 | `send_structured_decision` | has a puppet answer the decision it was handed |
 | `send_notification` | has a puppet put a note in its run, never a fatal one |
+| `end_run` | ends the run a puppet is in |
+| `start_autonomous_run` | has an eager puppet begin a run of its own, and answers when it has |
 
 - **A puppet has no name.** It is known as the daemon knows it: by its
   template's id and its index among the agents of that template. Two
@@ -101,6 +103,12 @@ disk, a mount or an exposure cannot say which tool it is.
   The puppet's run is one it was handed a structured decision for,
   the answers are held to that decision's questions, and they are said
   once. Anything else is its error, and nothing is said.
+- **A run stays open until `end_run` ends it.** A puppet ends none
+  itself.
+- **Only an eager puppet begins a run of its own, and only from no
+  run.** `start_autonomous_run` answers when the puppet is in that
+  run, with no time limit, and is an error where another run began
+  first.
 - **A puppet is deleted only while it is in no run.** An eager puppet
   is deleted as a lazy one is: the daemon keeps it running no longer,
   and stops it.

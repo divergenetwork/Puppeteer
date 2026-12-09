@@ -6,7 +6,8 @@
 //! agent that asks, lists that agent's, and deletes them: see
 //! [`tools`]. And it has a puppet make an MCP exchange, as itself,
 //! with the tools that puppet is served: see [`commands`]. And it has
-//! a puppet say something in the run it is in: see [`say`].
+//! a puppet say something in the run it is in, see [`say`], ends that
+//! run, and has an eager puppet begin one of its own: see [`runs`].
 //!
 //! The program is an HTTP server on the container's loopback, at the
 //! port [`diverge_sdk::container_proxy::inside::port()`] names, and
@@ -39,6 +40,7 @@ mod page;
 mod puppet;
 mod puppets;
 mod register;
+mod runs;
 mod say;
 mod state;
 mod store;
