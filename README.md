@@ -100,9 +100,9 @@ Puppet {template}.{index} has {n} messages in its queue
 
 **A message that falls due while the tool is not running is sent when it next is.** The tool is a lazy one, and runs while something holds it: an agent that declares it being in a run, a puppet among them, or a puppet's stream being open, as an eager puppet's always is. What it owes is in its database, and it looks there at every start.
 
-The tool names the two puppets' images by digest, and both are
-placeholders until the puppets are first released: until then
-`create_puppet` refuses.
+The tool names the two puppets' images by digest: a puppet is made of
+the image this release of the tool was built with, whatever has been
+released since.
 
 ## A puppet
 

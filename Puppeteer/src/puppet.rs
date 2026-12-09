@@ -33,15 +33,15 @@ const PLACEHOLDER: &str = "sha256:0000000000000000000000000000000000000000000000
 
 /// The eager puppet's image, by its digest: rule 1.
 ///
-/// PLACEHOLDER: Puppeteer-Agent-Eager has never been released. When
-/// it is, its digest goes here, and this tool is released after it.
-pub const EAGER: &str = PLACEHOLDER;
+/// Puppeteer-Agent-Eager 1.0.0. A puppet released again has another
+/// digest: it goes here, and this tool is released after it.
+pub const EAGER: &str = "sha256:d03565fa82a5ddfe07528217d0c1880a5de556268630cd9179a8e64c3396390f";
 
 /// The lazy puppet's image, by its digest: rule 1.
 ///
-/// PLACEHOLDER: Puppeteer-Agent-Lazy has never been released. When it
-/// is, its digest goes here, and this tool is released after it.
-pub const LAZY: &str = PLACEHOLDER;
+/// Puppeteer-Agent-Lazy 1.0.0. A puppet released again has another
+/// digest: it goes here, and this tool is released after it.
+pub const LAZY: &str = "sha256:1bf3e8ee91bc4ec0d5c0e0725f1eb3b4f90111d428620c72dc777ecc76d07e29";
 
 /// The registry the puppets' images are fetched from.
 pub const REGISTRY: &str = "registry.diverge.network";
@@ -226,6 +226,15 @@ mod tests {
     /// A dependency template of the image `digest`.
     fn dependency(digest: &str) -> Dependency {
         serde_json::from_value(json!({ "image": { "digest": digest }, "extra_memory": 0, "extra_disk": 0, "arguments": {} })).expect("a template")
+    }
+
+    #[test]
+    fn both_puppets_images_are_released() {
+        for mode in [Mode::Eager, Mode::Lazy] {
+            assert!(released(mode), "the tool is not released with a placeholder");
+            assert!(digest(mode).strip_prefix("sha256:").is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())));
+        }
+        assert_ne!(EAGER, LAZY);
     }
 
     #[test]
