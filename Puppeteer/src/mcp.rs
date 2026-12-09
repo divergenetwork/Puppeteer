@@ -30,13 +30,13 @@ pub fn all() -> Vec<Tool> {
         ),
         tool::<tools::List>(
             "list_puppets",
-            "The puppets the calling agent made, and no other agent's, as `puppets`, by `template` and by `index` in each: each with `template` and `index`, which together name it; `mode`, `eager` or `lazy`; `memory` and `disk`, in bytes; and `created`. What a puppet was made with is not listed: `get_puppet_arguments` answers it. \
+            "The puppets the calling agent made, and no other agent's, as `puppets`, by `template` and by `index` in each: each with `template` and `index`, which together name it; `mode`, `eager` or `lazy`; `memory` and `disk`, in bytes; `dependencies`, the tools it depends on beside this one, each a dependency template as it was given; and `created`. \
              Each has also what the daemon says of it at this moment, where it said: `running`, whether its container is up, and `in_run`, whether it is in a run. A puppet is deleted only while `in_run` is false. \
              `template` lists only the puppets of that template. `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again, with `template`, and `after` the last `index` answered. `before` asks for the page that ends just before one. `after` and `before` are taken only with `template`.",
         ),
         tool::<tools::One>(
             "get_puppet_arguments",
-            "The arguments a puppet the calling agent made was made with, by its `template` and `index` as `list_puppets` gives them. Answers `arguments`: `puppeteer`, this tool as the puppet declares it, and `dependencies`, the tools it depends on beside, each a dependency template in full. They are the template's, so every puppet of one template has the same.",
+            "The arguments a puppet the calling agent made was made with, by its `template` and `index` as `list_puppets` gives them. Answers `arguments`, the whole of them: `puppeteer`, this tool as the puppet declares it, which `list_puppets` leaves out, and `dependencies`, the tools it depends on beside. They are the template's, so every puppet of one template has the same.",
         ),
         tool::<tools::One>(
             "delete_puppet",

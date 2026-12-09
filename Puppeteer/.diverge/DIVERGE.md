@@ -58,8 +58,8 @@ disk, a mount or an exposure cannot say which tool it is.
 | tool | what it does |
 |---|---|
 | `create_puppet` | makes a puppet for the calling agent: `mode` (`eager` or `lazy`), and optionally `dependencies`, `extra_memory`, `extra_disk`. It answers the puppet's `template` and `index` |
-| `list_puppets` | the calling agent's puppets, with whether each is running and whether it is in a run |
-| `get_puppet_arguments` | what one was made with: this tool, and the tools it depends on |
+| `list_puppets` | the calling agent's puppets, each with the tools it depends on, whether it is running and whether it is in a run |
+| `get_puppet_arguments` | everything one was made with: this tool as the puppet declares it, and the tools it depends on |
 | `delete_puppet` | deletes one, by its `template` and `index` |
 
 - **A puppet has no name.** It is known as the daemon knows it: by its

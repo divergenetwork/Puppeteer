@@ -97,8 +97,9 @@ fn dependencies(asked: Vec<Value>) -> Result<Vec<Template>, String> {
 }
 
 /// A puppet, as `list_puppets` states it, with what the daemon says
-/// of it now where it said. Its arguments are not here: they are
-/// `get_puppet_arguments`'.
+/// of it now where it said. Of its arguments only `dependencies` is
+/// here, the tools it depends on beside this one, each as it was
+/// given: the whole is `get_puppet_arguments`'.
 fn stated(puppet: &Puppet, found: Option<puppet::Found>) -> Value {
     let mut stated = json!({
         "template": puppet.template,
@@ -106,6 +107,7 @@ fn stated(puppet: &Puppet, found: Option<puppet::Found>) -> Value {
         "mode": word(puppet.mode),
         "memory": puppet::MEMORY.saturating_add(puppet.extra_memory),
         "disk": puppet::DISK.saturating_add(puppet.extra_disk),
+        "dependencies": puppet.arguments.get("dependencies").cloned().unwrap_or_else(|| json!([])),
         "created": puppet.created,
     });
     if let Some(found) = found {
@@ -179,7 +181,8 @@ pub async fn create(state: &Shared, owner: Owner, parameters: Create) -> Result<
 
 /// `list_puppets`: the puppets the calling agent made, as `puppets`,
 /// by `template` and by `index` in each, with `more_before` and
-/// `more_after`. Each has what is kept of it but its arguments, and
+/// `more_after`. Each has what is kept of it, with its dependencies and
+/// not the rest of its arguments, and
 /// `running` and `in_run`, what the daemon says of it at this moment,
 /// where it said.
 ///
@@ -286,9 +289,9 @@ mod tests {
     }
 
     #[test]
-    fn a_puppet_is_listed_without_its_arguments() {
-        let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, arguments: json!({ "puppeteer": {}, "dependencies": [] }), created: 7 };
-        assert_eq!(stated(&kept, None), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "created": 7 }));
+    fn a_puppet_is_listed_with_its_dependencies_and_not_this_tool() {
+        let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, arguments: json!({ "puppeteer": { "image": { "digest": "sha256:aa" } }, "dependencies": [{ "image": { "digest": "sha256:bb" } }] }), created: 7 };
+        assert_eq!(stated(&kept, None), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "dependencies": [{ "image": { "digest": "sha256:bb" } }], "created": 7 }));
         let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: false }));
         assert_eq!((told["running"].clone(), told["in_run"].clone()), (json!(true), json!(false)));
     }
