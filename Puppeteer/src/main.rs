@@ -4,7 +4,8 @@
 //! A puppet is an agent with no model, of one of the two puppet
 //! images, which does nothing of its own. This tool makes one for the
 //! agent that asks, lists that agent's, and deletes them: see
-//! [`tools`].
+//! [`tools`]. And it has a puppet make an MCP exchange, as itself,
+//! with the tools that puppet is served: see [`commands`].
 //!
 //! The program is an HTTP server on the container's loopback, at the
 //! port [`diverge_sdk::container_proxy::inside::port()`] names, and
@@ -14,6 +15,7 @@
 //! |---|---|---|
 //! | `POST /register` | the registration, once | [`register`] |
 //! | `/mcp` | the MCP server: the tools an agent calls | [`mcp`] |
+//! | `GET /api/puppet` | the stream a puppet opens to this tool | [`link`] |
 //!
 //! `--schema`, the program's one argument, prints the JSON Schema of
 //! the arguments it takes, which is the `schema` of the image's
@@ -27,7 +29,9 @@
 
 mod arguments;
 mod caller;
+mod commands;
 mod daemon;
+mod link;
 mod mcp;
 mod page;
 mod puppet;
@@ -91,7 +95,8 @@ async fn serve() {
     let mcp = StreamableHttpService::new(move || Ok(mcp::Server(served.clone())), Arc::new(sessions), StreamableHttpServerConfig::default());
     let app = axum::Router::new()
         .route("/register", axum::routing::post(register::register))
-        .nest_service("/mcp", mcp);
+        .nest_service("/mcp", mcp)
+        .merge(link::routes(state));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
     axum::serve(listener, app).await.expect("the server stopped unexpectedly");
 }

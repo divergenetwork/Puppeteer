@@ -17,8 +17,9 @@ diverge-sdk = { workspace = true }
 # A puppet's arguments, its mode, and how the daemon names this tool:
 # what a puppet reads is what this tool writes.
 puppeteer-agent-library = { path = "../Puppeteer-Agent-Library" }
-# The program's door: `/register`, and the MCP server at `/mcp`.
-axum = { workspace = true }
+# The program's door: `/register`, the MCP server at `/mcp`, and the
+# WebSocket a puppet opens on the API.
+axum = { workspace = true, features = ["ws"] }
 rmcp = { version = "3.11.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -26,4 +27,6 @@ serde_json = { workspace = true }
 # The puppets, in the tool's database, through the proxy's loopback
 # pgwire: no TLS, since the proxy is beside the program.
 sqlx = { workspace = true }
-tokio = { workspace = true }
+# `macros`: a stream waits on what is said and what is to be sent at
+# once.
+tokio = { workspace = true, features = ["macros"] }

@@ -172,6 +172,13 @@ impl Store {
         Ok(self.of(client, owner, Some(template)).await?.into_iter().find(|puppet| puppet.index == Some(index)))
     }
 
+    /// Whether this tool made the agent numbered `index` of the
+    /// template `template`, for any agent: whether it is a puppet of
+    /// this tool's.
+    pub async fn made(&self, client: &Client, template: &str, index: u64) -> Result<bool, String> {
+        sqlx::query_scalar("select exists(select 1 from puppets where template = $1 and index = $2)").bind(template).bind(signed(index)).fetch_one(self.pool(client).await?).await.map_err(failed)
+    }
+
     /// Every puppet, of any agent, left without a number for longer
     /// than a creation takes: rule 3.
     pub async fn abandoned(&self, client: &Client) -> Result<Vec<Puppet>, String> {

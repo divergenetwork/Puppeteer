@@ -61,6 +61,10 @@ disk, a mount or an exposure cannot say which tool it is.
 | `list_puppets` | the calling agent's puppets, each with the tools it depends on, whether it is running and whether it is in a run |
 | `get_puppet_arguments` | everything one was made with: this tool as the puppet declares it, and the tools it depends on |
 | `delete_puppet` | deletes one, by its `template` and `index` |
+| `list_tools` | the tools a puppet is served, as the puppet sees them |
+| `call_tool` | has a puppet call one of them, in the run it is in |
+| `list_resources` | the resources a puppet is served |
+| `read_resource` | has a puppet read one of them |
 
 - **A puppet has no name.** It is known as the daemon knows it: by its
   template's id and its index among the agents of that template. Two
@@ -73,6 +77,16 @@ disk, a mount or an exposure cannot say which tool it is.
   and extras are agents of one template.
 - **A puppet has 128 MiB of memory and 256 MiB of disk**, and what is
   asked for beyond them.
+- **The puppet itself makes each MCP exchange**, when this tool tells
+  it to over its stream, so what is asked sees the puppet as its
+  caller. Several are made at once.
+- **A puppet is reached only while its stream is open.** An eager
+  puppet's always is. A lazy puppet's is only while it is in a run.
+- **`call_tool` is made only in a run**, of either puppet: a puppet in
+  none is its error. The call is said in the run as it is made, and
+  the tool's response when it comes, so both are in the puppet's log
+  as any agent's tool call is.
+- **A list that changes is not told.** It is asked for again.
 - **A puppet is deleted only while it is in no run.** An eager puppet
   is deleted as a lazy one is: the daemon keeps it running no longer,
   and stops it.
@@ -80,7 +94,9 @@ disk, a mount or an exposure cannot say which tool it is.
 ## What it keeps
 
 Whose each puppet is, in its own database: the agent that made it, its
-template and its index, and what it was made with.
+template and its index, and what it was made with. Which run a puppet
+is in, it has from the puppet's stream, and keeps only while that is
+open.
 
 ## What it needs
 

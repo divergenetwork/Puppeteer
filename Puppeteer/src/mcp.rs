@@ -13,10 +13,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::state::Shared;
-use crate::{NAME, caller, tools};
+use crate::{NAME, caller, commands, tools};
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 4] = ["create_puppet", "list_puppets", "get_puppet_arguments", "delete_puppet"];
+pub const NAMES: [&str; 8] = ["create_puppet", "list_puppets", "get_puppet_arguments", "delete_puppet", "list_tools", "call_tool", "list_resources", "read_resource"];
 
 /// Every tool, as `tools/list` states them.
 pub fn all() -> Vec<Tool> {
@@ -43,6 +43,27 @@ pub fn all() -> Vec<Tool> {
             "Delete a puppet the calling agent made, by its `template` and `index` as `list_puppets` gives them: its container is stopped, an eager one's as a lazy one's, and it is gone from the daemon, with any tool that was its alone. It cannot be undone. \
              A puppet is deleted only while it is in no run: one that is in a run is this tool's error, and nothing is done. Answers `deleted`, true.",
         ),
+        tool::<commands::Listing>(
+            "list_tools",
+            "The tools a puppet the calling agent made is served, as that puppet sees them: the tools attached to it and the tools it depends on, each under the name it calls it by. `template` and `index` name the puppet, as `list_puppets` gives them. The puppet itself asks, so the answer is what an agent in its place is answered. \
+             Answers what MCP answers: `tools`, each with its `name`, `description` and `inputSchema`, and `nextCursor` where there are more: ask again with `cursor` that. A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run. A list that changes afterwards is not told: ask again to have it.",
+        ),
+        tool::<commands::Calling>(
+            "call_tool",
+            "Have a puppet the calling agent made call one of the tools it is served: `name`, as `list_tools` gives it, with `arguments`, an object. `template` and `index` name the puppet. The puppet itself calls, so the tool called sees the puppet as its caller. \
+             The puppet must be in a run, eager or lazy: one that is in none is this tool's error, and nothing is called. The call is said in that run as it is made, and the tool's response is said in it when it comes, so both are in the puppet's log as any agent's tool call is. Several calls may be made at once. \
+             Answers the called tool's result, as MCP shapes it: `content`, `structuredContent` where it has one, and `isError`, true where the called tool itself refused or failed. A call that could not be made at all is this tool's error.",
+        ),
+        tool::<commands::Listing>(
+            "list_resources",
+            "The resources a puppet the calling agent made is served, as that puppet sees them. `template` and `index` name the puppet, as `list_puppets` gives them. Answers what MCP answers: `resources`, each with its `uri` and `name`, and `nextCursor` where there are more: ask again with `cursor` that. \
+             A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run. A list that changes afterwards is not told: ask again to have it.",
+        ),
+        tool::<commands::Reading>(
+            "read_resource",
+            "Have a puppet the calling agent made read one of the resources it is served: `uri`, as `list_resources` gives it. `template` and `index` name the puppet. The puppet itself reads, so what serves the resource sees the puppet as its caller. Answers what MCP answers: `contents`. \
+             A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run.",
+        ),
     ]
 }
 
@@ -57,6 +78,10 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObje
             "list_puppets" => tools::list(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "get_puppet_arguments" => tools::arguments(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "delete_puppet" => tools::delete(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "list_tools" => commands::list_tools(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "call_tool" => commands::call_tool(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "list_resources" => commands::list_resources(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "read_resource" => commands::read_resource(state, caller::agent(meta)?, parameters(arguments)?).await?,
             _ => return Err(format!("there is no tool named {name}")),
         })
     }
