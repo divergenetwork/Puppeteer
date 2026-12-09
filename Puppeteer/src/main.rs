@@ -27,8 +27,8 @@
 //! `.diverge/DIVERGE.md`.
 //!
 //! Beside the server runs one clock, which sends the notices: see
-//! [`notices`]. It keeps time whether or not anything calls the tool,
-//! so the image is an eager one.
+//! [`notices`]. It runs while the container does: what it owes is in
+//! the database, and it reads it at every start.
 //!
 //! # Nothing of the proxy's before it is needed
 //!

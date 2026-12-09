@@ -12,7 +12,7 @@
   },
   "memory": 134217728,
   "disk": 268435456,
-  "mode": "eager",
+  "mode": "lazy",
   "scope": "template",
   "api": true
 }
@@ -161,6 +161,12 @@ Puppet {template}.{index} has {n} messages in its queue
   ends, or at `unmute`. A mute asked for during a mute takes its
   place. A mute holds nothing back from a queue, and nothing from
   being read.
+- **A message that falls due while the tool is not running is sent
+  when it next is.** The tool is a lazy one, and runs while something
+  holds it: an agent that declares it being in a run, a puppet among
+  them, or a puppet's stream being open, as an eager puppet's always
+  is. What it owes is in its database, and it looks there at every
+  start.
 
 ## What it keeps
 
@@ -172,9 +178,7 @@ puppet's stream, and keeps only while that is open.
 
 ## What it needs
 
-128 MiB of memory and 256 MiB of disk. It is an eager tool: it is kept
-running, because it keeps the time between the messages it sends. It
-asks the daemon for leave to make an agent template and an agent, to
+128 MiB of memory and 256 MiB of disk. It asks the daemon for leave to make an agent template and an agent, to
 tag an agent that has never run with its own tag, to read and delete
 the agents that carry that tag, the puppets it made and no other
 agent, and to send a message to the agents that declare it.

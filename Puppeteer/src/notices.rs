@@ -35,11 +35,15 @@
 //!    lets. One the daemon refuses, because the agent takes no message
 //!    or this tool may send it none, is sent no more: the next thing
 //!    to come is told as rule 2 says.
-//! 6. **The clock keeps time whether or not anything calls this
-//!    tool**, which is why the tool's image is an eager one: a lazy
-//!    tool is stopped while nothing holds it, and would tell nobody.
-//!    What was due while the tool was down is told when it is up
-//!    again.
+//! 6. **The clock runs while the tool does, and no longer.** The
+//!    tool's image is a lazy one, stopped while nothing holds it: it
+//!    is held while an agent that declares it is in a run, a puppet
+//!    among them, and while a puppet's stream is open. Nothing of the
+//!    clock is kept in memory alone: what each agent was told, when,
+//!    and until when it is muted are in the database, and the clock
+//!    reads them at every start, once the tool is registered. So a
+//!    notice that falls due while the tool is down is sent when it is
+//!    next up, and not before.
 
 use std::time::Duration;
 
@@ -91,7 +95,8 @@ pub fn text(puppets: &[(String, u64, u64)]) -> String {
     text
 }
 
-/// Run the clock, for the container's life: rules 1, 3 and 6. Each
+/// Run the clock, from the registration for the container's life:
+/// rules 1, 3 and 6. Each
 /// round sends every notice that is due, and then sleeps until the
 /// next is, or until something comes into a queue or an agent's mute
 /// changes, whichever is first; with none due, until that alone.

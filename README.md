@@ -98,7 +98,7 @@ Puppet {template}.{index} has {n} messages in its queue
 
 **`mute` holds the messages back**, for up to 24 hours from when it is asked. What came meanwhile is told in one message when the mute ends, or at `unmute`. A mute asked for during a mute takes its place. A mute holds nothing back from a queue, and nothing from being read.
 
-The tool is an eager one: it is kept running, because it keeps the time between those messages.
+**A message that falls due while the tool is not running is sent when it next is.** The tool is a lazy one, and runs while something holds it: an agent that declares it being in a run, a puppet among them, or a puppet's stream being open, as an eager puppet's always is. What it owes is in its database, and it looks there at every start.
 
 The tool names the two puppets' images by digest, and both are
 placeholders until the puppets are first released: until then
