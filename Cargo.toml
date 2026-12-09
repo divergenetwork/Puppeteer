@@ -1,0 +1,21 @@
+# Puppeteer: a tool that deploys agents and controls them entirely, and
+# the agent it deploys. Each member is one of its images.
+[workspace]
+resolver = "3"
+members = ["Puppeteer", "Puppeteer-Agent"]
+
+[workspace.package]
+edition = "2024"
+authors = ["Ronald Lewis Riggles III"]
+license = "MIT"
+repository = "https://github.com/divergenetwork/Puppeteer"
+
+[workspace.dependencies]
+diverge-sdk = { version = "1.0.3" }
+axum = { version = "0.8.9" }
+schemars = { version = "1.2.3" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.54.1", default-features = false, features = ["net", "rt-multi-thread", "sync"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
