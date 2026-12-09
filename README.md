@@ -16,9 +16,9 @@ tool. Each puppet is its mode, its name and its image, and nothing
 more. There are two because how an agent is kept running is its
 image's to say, and no template says another.
 
-**The tool makes, lists and deletes puppets, and has one make an MCP
-exchange.** It does not yet keep what a puppet is handed, say anything
-in a run but a tool call and its response, end a run, or have an eager
+**The tool makes, lists and deletes puppets, has one make an MCP
+exchange, and has one say something in its run.** It does not yet keep
+what a puppet is handed or say it back, end a run, or have an eager
 puppet begin one. The two puppets are whole.
 
 ## The tool
@@ -37,6 +37,13 @@ agent that declares it so, and each agent has its own puppets there.
 | `call_tool` | has a puppet call one of them, in the run it is in |
 | `list_resources` | the resources a puppet is served |
 | `read_resource` | has a puppet read one of them |
+| `send_text_content` | has a puppet say text, as its answer |
+| `send_reasoning` | has a puppet say text, as its reasoning |
+| `send_image_content` | has a puppet produce an image |
+| `send_audio_content` | has a puppet produce audio |
+| `send_refusal` | has a puppet say text, as a refusal |
+| `send_structured_decision` | has a puppet answer the decision it was handed |
+| `send_notification` | has a puppet put a note in its run, never a fatal one |
 
 A puppet has no name: it is known as the daemon knows it, by its
 template's id and its index among the agents of that template.
@@ -48,6 +55,8 @@ template's id and its index among the agents of that template.
 **`call_tool` is made only in a run**, of either puppet: a puppet in none is its error. The call is said in the run as it is made, and the tool's response when it comes, so both are in the puppet's log as any agent's tool call is.
 
 **A list that changes is not told.** It is asked for again.
+
+**Every `send_` tool says one chunk in the run the puppet is in.** A puppet in no run is its error, and nothing is said. None of them ends the run.
 
 A puppet is deleted only while it is in no run. An eager puppet is
 deleted as a lazy one is: the daemon keeps it running no longer, and

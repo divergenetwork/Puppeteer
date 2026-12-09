@@ -13,10 +13,26 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::state::Shared;
-use crate::{NAME, caller, commands, tools};
+use crate::{NAME, caller, commands, say, tools};
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 8] = ["create_puppet", "list_puppets", "get_puppet_arguments", "delete_puppet", "list_tools", "call_tool", "list_resources", "read_resource"];
+pub const NAMES: [&str; 15] = [
+    "create_puppet",
+    "list_puppets",
+    "get_puppet_arguments",
+    "delete_puppet",
+    "list_tools",
+    "call_tool",
+    "list_resources",
+    "read_resource",
+    "send_text_content",
+    "send_reasoning",
+    "send_image_content",
+    "send_audio_content",
+    "send_refusal",
+    "send_structured_decision",
+    "send_notification",
+];
 
 /// Every tool, as `tools/list` states them.
 pub fn all() -> Vec<Tool> {
@@ -64,6 +80,34 @@ pub fn all() -> Vec<Tool> {
             "Have a puppet the calling agent made read one of the resources it is served: `uri`, as `list_resources` gives it. `template` and `index` name the puppet. The puppet itself reads, so what serves the resource sees the puppet as its caller. Answers what MCP answers: `contents`. \
              A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run.",
         ),
+        tool::<say::Text>(
+            "send_text_content",
+            "Have a puppet the calling agent made say `text` in the run it is in, as an agent says its answer. `template` and `index` name the puppet, as `list_puppets` gives them. It is in the puppet's log, and reaches whoever watches the run. A puppet that is in no run is this tool's error, and nothing is said. It does not end the run. Answers `sent`, true.",
+        ),
+        tool::<say::Text>(
+            "send_reasoning",
+            "Have a puppet the calling agent made say `text` in the run it is in as its reasoning, and not as its answer. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+        ),
+        tool::<say::Media>(
+            "send_image_content",
+            "Have a puppet the calling agent made produce an image in the run it is in: `data`, its bytes in base64, and `mime_type`, as `image/png`. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+        ),
+        tool::<say::Media>(
+            "send_audio_content",
+            "Have a puppet the calling agent made produce audio in the run it is in: `data`, its bytes in base64, and `mime_type`, as `audio/wav`. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+        ),
+        tool::<say::Text>(
+            "send_refusal",
+            "Have a puppet the calling agent made say `text` in the run it is in as a refusal: that it will not do what it was asked. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+        ),
+        tool::<say::Decision>(
+            "send_structured_decision",
+            "Have a puppet the calling agent made answer the structured decision it was handed, in the run it is in. `template` and `index` name the puppet. `decisions` has an answer for every question, by the question's `id`, each as probabilities: a yes or no as `{\"noul\": 0.8}`, how likely yes is; a choice as `{\"probabilities\": {\"red\": 0.7, \"blue\": 0.3}}`, one for every option by its value; a score as `{\"probabilities\": [0.1, 0.2, 0.7]}`, one for every level in order. A puppet that is in no run is this tool's error, and nothing is said. It does not end the run. Answers `sent`, true.",
+        ),
+        tool::<say::Notification>(
+            "send_notification",
+            "Have a puppet the calling agent made put a notification in the run it is in: `message`, any JSON, for whoever reads its log. It is never a fatal one, which would be the run's last word. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+        ),
     ]
 }
 
@@ -82,6 +126,13 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObje
             "call_tool" => commands::call_tool(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "list_resources" => commands::list_resources(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "read_resource" => commands::read_resource(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "send_text_content" => say::text_content(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "send_reasoning" => say::reasoning(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "send_image_content" => say::image_content(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "send_audio_content" => say::audio_content(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "send_refusal" => say::refusal(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "send_structured_decision" => say::structured_decision(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "send_notification" => say::notification(state, caller::agent(meta)?, parameters(arguments)?).await?,
             _ => return Err(format!("there is no tool named {name}")),
         })
     }

@@ -65,6 +65,13 @@ disk, a mount or an exposure cannot say which tool it is.
 | `call_tool` | has a puppet call one of them, in the run it is in |
 | `list_resources` | the resources a puppet is served |
 | `read_resource` | has a puppet read one of them |
+| `send_text_content` | has a puppet say text, as its answer |
+| `send_reasoning` | has a puppet say text, as its reasoning |
+| `send_image_content` | has a puppet produce an image |
+| `send_audio_content` | has a puppet produce audio |
+| `send_refusal` | has a puppet say text, as a refusal |
+| `send_structured_decision` | has a puppet answer the decision it was handed |
+| `send_notification` | has a puppet put a note in its run, never a fatal one |
 
 - **A puppet has no name.** It is known as the daemon knows it: by its
   template's id and its index among the agents of that template. Two
@@ -87,6 +94,9 @@ disk, a mount or an exposure cannot say which tool it is.
   the tool's response when it comes, so both are in the puppet's log
   as any agent's tool call is.
 - **A list that changes is not told.** It is asked for again.
+- **Every `send_` tool says one chunk in the run the puppet is in.**
+  A puppet in no run is its error, and nothing is said. None of them
+  ends the run.
 - **A puppet is deleted only while it is in no run.** An eager puppet
   is deleted as a lazy one is: the daemon keeps it running no longer,
   and stops it.

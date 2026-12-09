@@ -81,7 +81,7 @@ pub struct Reading {
 }
 
 /// The stream of the calling agent's puppet: rules 1 and 2.
-async fn reached(state: &Shared, owner: &Owner, template: &str, index: u64) -> Result<Arc<Link>, String> {
+pub(crate) async fn reached(state: &Shared, owner: &Owner, template: &str, index: u64) -> Result<Arc<Link>, String> {
     let template = template.trim();
     let kept = state.store.one(&state.client, owner, template, index).await?.ok_or_else(|| format!("this agent has no puppet {index} of the template {template}: `list_puppets` lists the ones it has"))?;
     state.links.of(&(kept.template.clone(), index)).ok_or_else(|| {
