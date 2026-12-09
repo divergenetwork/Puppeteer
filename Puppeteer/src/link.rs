@@ -24,6 +24,10 @@
 //!    sent with an id of its own and waits for the answer with that
 //!    id, so any number are in flight at once. A stream that ends
 //!    answers none of them: each fails, saying so.
+//! 5. **This tool ends a stream only of a puppet it killed.** The
+//!    puppet has answered that it is dying, and ends its program when
+//!    its stream ends: see the protocol's rule 7. Every other stream
+//!    is the puppet's to end.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,7 +40,7 @@ use axum::response::{IntoResponse as _, Response};
 use diverge_sdk::container_proxy::inside::agent::run::request::Request;
 use puppeteer_agent_library::protocol::{Down, Outcome, PATH, Up};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::caller;
 use crate::state::Shared;
@@ -52,6 +56,8 @@ pub struct Link {
     /// The next command's id.
     next: AtomicU64,
     inner: Mutex<Inner>,
+    /// Told once, when this tool ends the stream: rule 5.
+    closing: Notify,
 }
 
 /// The run a puppet is in: rule 3.
@@ -92,7 +98,7 @@ impl Link {
     /// A link, and what is to be sent down its stream.
     pub(crate) fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Down>) {
         let (down, sent) = mpsc::unbounded_channel();
-        (Arc::new(Link { down, next: AtomicU64::new(0), inner: Mutex::default() }), sent)
+        (Arc::new(Link { down, next: AtomicU64::new(0), inner: Mutex::default(), closing: Notify::new() }), sent)
     }
 
     /// What the lock protects. A lock a panic left is taken all the
@@ -157,6 +163,18 @@ impl Link {
         inner.waiting.clear();
     }
 
+    /// End the stream: rule 5. Nothing is asked on it from now, and
+    /// whoever serves it closes it.
+    pub fn close(&self) {
+        self.end();
+        self.closing.notify_one();
+    }
+
+    /// Wait until this tool ends the stream: rule 5.
+    pub(crate) async fn closed(&self) {
+        self.closing.notified().await;
+    }
+
     /// Send the puppet the command `made` of an id, and wait for its
     /// answer: what it answers, or why it was not done. Rule 4.
     pub async fn command(&self, made: impl FnOnce(String) -> Down) -> Result<Value, String> {
@@ -182,7 +200,7 @@ impl Link {
 }
 
 /// What a command that was not answered says: rule 4.
-const ENDED: &str = "the stream to the puppet ended before it answered";
+pub(crate) const ENDED: &str = "the stream to the puppet ended before it answered";
 
 /// Every stream open now, each by its puppet.
 #[derive(Default)]
@@ -239,7 +257,8 @@ async fn open(State(state): State<Shared>, headers: HeaderMap, upgrade: WebSocke
 }
 
 /// One stream, from its opening to its end: what the puppet says is
-/// heard, and what is asked of it is sent.
+/// heard, and what is asked of it is sent. It ends when the puppet
+/// ends it, or when this tool does: rule 5.
 async fn serve(state: Shared, key: Key, mut socket: WebSocket) {
     let (link, mut sent) = Link::new();
     state.links.attach(key.clone(), link.clone());
@@ -257,6 +276,11 @@ async fn serve(state: Shared, key: Key, mut socket: WebSocket) {
                 // A ping is answered by the WebSocket itself.
                 Some(Ok(_)) => {}
             },
+            // Rule 5.
+            () = link.closed() => {
+                let _ = socket.send(Message::Close(None)).await;
+                break;
+            }
         }
     }
     state.links.detach(&key, &link);

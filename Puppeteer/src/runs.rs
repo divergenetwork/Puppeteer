@@ -1,5 +1,6 @@
-//! `end_run` and `start_autonomous_run`: a run of a puppet of the
-//! calling agent's own, ended, and one of the puppet's own begun.
+//! `end_run`, `start_autonomous_run` and `kill_puppet`: a run of a
+//! puppet of the calling agent's own, ended, one of the puppet's own
+//! begun, and the puppet itself killed.
 //!
 //! The rules:
 //!
@@ -18,16 +19,41 @@
 //!    begins is another, a message's or a decision's that came first,
 //!    or where the puppet could not ask for one, that is its error:
 //!    the puppet is in no run of its own.
+//! 5. **`kill_puppet` ends a puppet's program, and deletes nothing.**
+//!    The container ends with the program, and the daemon takes it as
+//!    it takes any container that exited on its own: an eager puppet
+//!    is started again, and a lazy one is down until it is next handed
+//!    something. The puppet decides whether it is killed: in a run,
+//!    only with a notification, which it says in that run as a fatal
+//!    one; in no run, only with none. Anything else is its error, and
+//!    it lives. Once it has answered that it is dying, this tool ends
+//!    its stream, and the puppet's program ends there.
 
 use puppeteer_agent_library::Mode;
 use puppeteer_agent_library::protocol::Down;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::commands::reached;
-use crate::link::Link;
+use crate::link::{ENDED, Link};
 use crate::puppets::Owner;
 use crate::state::Shared;
 use crate::tools::One;
+
+/// `kill_puppet`'s parameters.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Kill {
+    /// The puppet's template, by its id, as `list_puppets` gives it.
+    pub template: String,
+    /// The puppet's number among the agents of that template.
+    pub index: u64,
+    /// What the puppet's fatal notification says, in the run it is in:
+    /// any JSON but `null`. Required for a puppet in a run, and not
+    /// taken for one in none.
+    #[serde(default)]
+    pub notification: Option<Value>,
+}
 
 /// A puppet, in words, for an error to name.
 fn called(parameters: &One) -> String {
@@ -82,9 +108,57 @@ async fn start_of(link: &Link, parameters: &One) -> Result<Value, String> {
     Ok(json!({ "started": true }))
 }
 
+/// `kill_puppet`: the calling agent's puppet, killed. Rule 5. The
+/// answer is `killed`, true, once the puppet has said it is dying.
+pub async fn kill(state: &Shared, owner: Owner, parameters: Kill) -> Result<Value, String> {
+    let link = reached(state, &owner, &parameters.template, parameters.index).await?;
+    let named = One { template: parameters.template, index: parameters.index };
+    kill_of(&link, &named, parameters.notification).await
+}
+
+/// [`kill`], of the puppet whose stream is `link`.
+async fn kill_of(link: &Link, parameters: &One, notification: Option<Value>) -> Result<Value, String> {
+    match link.command(|id| Down::Kill { id, notification }).await {
+        Ok(_) => {
+            // Rule 5: the puppet's program ends when its stream does.
+            link.close();
+            Ok(json!({ "killed": true }))
+        }
+        Err(why) if why == ENDED => Err(format!("the stream to {} ended before it answered, so whether it was killed is not known: `list_puppets` says whether it is running, and in a run", called(parameters))),
+        Err(why) => Err(format!("{} was not killed: {why}", called(parameters))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_puppet_is_killed_when_it_says_so_and_its_stream_is_ended_then() {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().expect("a runtime").block_on(async {
+            let (link, mut commands) = Link::new();
+            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string());
+            let named = one();
+            // The puppet refuses: it lives, and its stream stays.
+            let puppet = async {
+                let Some(Down::Kill { id, notification }) = commands.recv().await else { panic!("the command") };
+                assert_eq!(notification, Some(json!("why")));
+                link.heard(&json!({ "type": "answer", "id": id, "error": "the puppet is in no run" }).to_string());
+            };
+            let (killed, ()) = tokio::join!(kill_of(&link, &named, Some(json!("why"))), puppet);
+            assert!(killed.is_err_and(|why| why.contains("was not killed: the puppet is in no run")));
+            assert!(tokio::time::timeout(std::time::Duration::ZERO, link.closed()).await.is_err());
+            // The puppet says it is dying: its stream is ended, and nothing more is asked on it.
+            let puppet = async {
+                let Some(Down::Kill { id, notification: None }) = commands.recv().await else { panic!("the command") };
+                link.heard(&json!({ "type": "answer", "id": id, "ok": null }).to_string());
+            };
+            let (killed, ()) = tokio::join!(kill_of(&link, &named, None), puppet);
+            assert_eq!(killed, Ok(json!({ "killed": true })));
+            assert!(tokio::time::timeout(std::time::Duration::ZERO, link.closed()).await.is_ok());
+            assert!(kill_of(&link, &named, None).await.is_err_and(|why| why.contains("whether it was killed is not known")));
+        });
+    }
 
     fn one() -> One {
         serde_json::from_value(json!({ "template": "t", "index": 0 })).expect("a puppet")

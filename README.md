@@ -46,6 +46,7 @@ agent that declares it so, and each agent has its own puppets there.
 | `send_notification` | has a puppet put a note in its run, never a fatal one |
 | `end_run` | ends the run a puppet is in |
 | `start_autonomous_run` | has an eager puppet begin a run of its own, and answers when it has |
+| `kill_puppet` | ends a puppet's program, as a crash does, with a fatal notification where it is in a run |
 
 A puppet has no name: it is known as the daemon knows it, by its
 template's id and its index among the agents of that template.
@@ -65,6 +66,8 @@ template's id and its index among the agents of that template.
 **A run stays open until `end_run` ends it.** A puppet ends none itself.
 
 **Only an eager puppet begins a run of its own, and only from no run.** `start_autonomous_run` answers when the puppet is in that run, with no time limit, and is an error where another run began first.
+
+**`kill_puppet` ends a puppet's program, and deletes nothing.** The daemon takes it as any agent whose container exited on its own: an eager puppet is started again, and a lazy one is down until it is next handed something. A puppet in a run is killed only with a notification, which it says in that run as a fatal one; a puppet in no run, only with none. Anything else is its error, and the puppet lives.
 
 A puppet is deleted only while it is in no run. An eager puppet is
 deleted as a lazy one is: the daemon keeps it running no longer, and

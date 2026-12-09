@@ -16,7 +16,7 @@ use crate::state::Shared;
 use crate::{NAME, caller, commands, runs, say, tools};
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 17] = [
+pub const NAMES: [&str; 18] = [
     "create_puppet",
     "list_puppets",
     "get_puppet_arguments",
@@ -34,6 +34,7 @@ pub const NAMES: [&str; 17] = [
     "send_notification",
     "end_run",
     "start_autonomous_run",
+    "kill_puppet",
 ];
 
 /// Every tool, as `tools/list` states them.
@@ -118,6 +119,12 @@ pub fn all() -> Vec<Tool> {
             "start_autonomous_run",
             "Have an eager puppet the calling agent made begin a run of its own: a run nobody handed it anything for, in which it may then be had to say things and call tools. `template` and `index` name the puppet. A lazy puppet, and a puppet that is in a run already, are this tool's error, and the puppet is asked nothing. It answers when the puppet is in that run, and waits for as long as that takes, with no time limit. Where another run begins first, because a message or a decision reached the puppet before its own run did, or where the puppet could not ask for one, that is this tool's error: the puppet is in no run of its own, and `list_puppets` says what it is in. Answers `started`, true.",
         ),
+        tool::<runs::Kill>(
+            "kill_puppet",
+            "Kill a puppet the calling agent made: its program ends where it stands, and its container with it, as an agent's that crashed. `template` and `index` name the puppet, as `list_puppets` gives them. It is not deleted: the daemon takes it as any agent whose container exited on its own, so an eager puppet is started again, new and in no run, and a lazy one stays down until it is next handed something. \
+             A puppet that is in a run is killed only with `notification`, any JSON, which it says in that run as a fatal notification, the run's last word, for whoever reads its log; one killed in a run without it is this tool's error, and the puppet lives. A puppet that is in no run is killed only without `notification`; one killed in no run with it is this tool's error, and the puppet lives. \
+             A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run. Answers `killed`, true, once the puppet has said it is dying.",
+        ),
     ]
 }
 
@@ -145,6 +152,7 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObje
             "send_notification" => say::notification(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "end_run" => runs::end(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "start_autonomous_run" => runs::start_autonomous(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "kill_puppet" => runs::kill(state, caller::agent(meta)?, parameters(arguments)?).await?,
             _ => return Err(format!("there is no tool named {name}")),
         })
     }
