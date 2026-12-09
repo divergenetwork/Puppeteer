@@ -1,4 +1,4 @@
-//! The daemon, as the tool reaches it: one connection, kept.
+//! The daemon, as the puppet reaches it: one connection, kept.
 //!
 //! The proxy beside the program carries the daemon's whole protocol
 //! over one WebSocket, and any number of requests share it, each a
