@@ -97,10 +97,11 @@ fn dependencies(asked: Vec<Value>) -> Result<Vec<Template>, String> {
 }
 
 /// A puppet, as `list_puppets` states it, with what the daemon says
-/// of it now where it said. Of its arguments only `dependencies` is
+/// of it now where it said, and the kind of run the puppet says it is
+/// in, where it is in one. Of its arguments only `dependencies` is
 /// here, the tools it depends on beside this one, each as it was
 /// given: the whole is `get_puppet_arguments`'.
-fn stated(puppet: &Puppet, found: Option<puppet::Found>) -> Value {
+fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>) -> Value {
     let mut stated = json!({
         "template": puppet.template,
         "index": puppet.index,
@@ -113,6 +114,9 @@ fn stated(puppet: &Puppet, found: Option<puppet::Found>) -> Value {
     if let Some(found) = found {
         stated["running"] = json!(found.running);
         stated["in_run"] = json!(found.in_run);
+    }
+    if let Some(kind) = run {
+        stated["run"] = json!(kind);
     }
     stated
 }
@@ -208,7 +212,10 @@ pub async fn list(state: &Shared, owner: Owner, parameters: List) -> Result<Valu
             Some(index) => puppet::get(state, puppet::named(&kept.agent_name, Some((&kept.template, index)))).await.ok().flatten(),
             None => None,
         };
-        stating.push(stated(kept, found));
+        // What kind of run it is in, the puppet itself says, over its
+        // stream.
+        let run = kept.index.and_then(|index| state.links.of(&(kept.template.clone(), index))).and_then(|link| link.running());
+        stating.push(stated(kept, found, run.as_ref().map(|running| running.kind())));
     }
     Ok(page::answered("puppets", stating, more_before, more_after))
 }
@@ -291,8 +298,8 @@ mod tests {
     #[test]
     fn a_puppet_is_listed_with_its_dependencies_and_not_this_tool() {
         let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, arguments: json!({ "puppeteer": { "image": { "digest": "sha256:aa" } }, "dependencies": [{ "image": { "digest": "sha256:bb" } }] }), created: 7 };
-        assert_eq!(stated(&kept, None), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "dependencies": [{ "image": { "digest": "sha256:bb" } }], "created": 7 }));
-        let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: false }));
-        assert_eq!((told["running"].clone(), told["in_run"].clone()), (json!(true), json!(false)));
+        assert_eq!(stated(&kept, None, None), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "dependencies": [{ "image": { "digest": "sha256:bb" } }], "created": 7 }));
+        let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: true }), Some("chat"));
+        assert_eq!((told["running"].clone(), told["in_run"].clone(), told["run"].clone()), (json!(true), json!(true), json!("chat")));
     }
 }

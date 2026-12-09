@@ -47,7 +47,7 @@ pub fn all() -> Vec<Tool> {
         tool::<tools::List>(
             "list_puppets",
             "The puppets the calling agent made, and no other agent's, as `puppets`, by `template` and by `index` in each: each with `template` and `index`, which together name it; `mode`, `eager` or `lazy`; `memory` and `disk`, in bytes; `dependencies`, the tools it depends on beside this one, each a dependency template as it was given; and `created`. \
-             Each has also what the daemon says of it at this moment, where it said: `running`, whether its container is up, and `in_run`, whether it is in a run. A puppet is deleted only while `in_run` is false. \
+             Each has also what the daemon says of it at this moment, where it said: `running`, whether its container is up, and `in_run`, whether it is in a run. A puppet is deleted only while `in_run` is false. Where the puppet itself says it is in a run, over its stream to this tool, `run` is the kind of run: `chat`, `structured_decisions` or `autonomous`. \
              `template` lists only the puppets of that template. `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again, with `template`, and `after` the last `index` answered. `before` asks for the page that ends just before one. `after` and `before` are taken only with `template`.",
         ),
         tool::<tools::One>(
@@ -102,7 +102,7 @@ pub fn all() -> Vec<Tool> {
         ),
         tool::<say::Decision>(
             "send_structured_decision",
-            "Have a puppet the calling agent made answer the structured decision it was handed, in the run it is in. `template` and `index` name the puppet. `decisions` has an answer for every question, by the question's `id`, each as probabilities: a yes or no as `{\"noul\": 0.8}`, how likely yes is; a choice as `{\"probabilities\": {\"red\": 0.7, \"blue\": 0.3}}`, one for every option by its value; a score as `{\"probabilities\": [0.1, 0.2, 0.7]}`, one for every level in order. A puppet that is in no run is this tool's error, and nothing is said. It does not end the run. Answers `sent`, true.",
+            "Have a puppet the calling agent made answer the structured decision it was handed, in the run it was handed it in. `template` and `index` name the puppet. It is said only as that answer: the puppet must be in a run of the kind `structured_decisions`, which `list_puppets` states, and must not have answered already. `decisions` has an answer for every question it was asked and for no other, by the question's `id`, each as probabilities from 0 to 1: a yes or no as `{\"noul\": 0.8}`, how likely yes is; a choice as `{\"probabilities\": {\"red\": 0.7, \"blue\": 0.3}}`, one for every option by its value; a score as `{\"probabilities\": [0.1, 0.2, 0.7]}`, one for every level in order. A choice's probabilities sum to 1, and a score's do. Answers that are not answers to those questions are this tool's error, with which question and why, and nothing is said. It does not end the run. Answers `sent`, true.",
         ),
         tool::<say::Notification>(
             "send_notification",

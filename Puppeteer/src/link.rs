@@ -14,9 +14,12 @@
 //!    refused.
 //! 2. **A puppet has one stream.** One that opens another has lost
 //!    the first: the new one takes its place.
-//! 3. **The puppet says which run it is in**: its hello states the
-//!    open run, and it says when one begins and when one ends. That is
-//!    all this tool keeps of what a puppet says, for now.
+//! 3. **The puppet says which run it is in, and what it was handed
+//!    for it**: its hello states the open run, and it says when one
+//!    begins and when one ends. So this tool knows what kind of run it
+//!    is, a chat, a structured decision or a run of the puppet's own,
+//!    and a decision's questions. The messages that join a run are
+//!    not kept yet.
 //! 4. **A command is answered once, or the stream ended.** Each is
 //!    sent with an id of its own and waits for the answer with that
 //!    id, so any number are in flight at once. A stream that ends
@@ -30,6 +33,7 @@ use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use diverge_sdk::container_proxy::inside::agent::run::request::Request;
 use puppeteer_agent_library::protocol::{Down, Outcome, PATH, Up};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -50,11 +54,34 @@ pub struct Link {
     inner: Mutex<Inner>,
 }
 
+/// The run a puppet is in: rule 3.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Running {
+    /// Its id, which every command about it names.
+    pub id: String,
+    /// What the puppet was handed for it: a chat's messages, a
+    /// structured decision, or nothing for a run of its own.
+    pub request: Request,
+    /// Whether the decision it was handed has been answered.
+    pub answered: bool,
+}
+
+impl Running {
+    /// The kind of run it is, in a word.
+    pub fn kind(&self) -> &'static str {
+        match self.request {
+            Request::Chat { .. } => "chat",
+            Request::StructuredDecisions(_) => "structured_decisions",
+            Request::Autonomous => "autonomous",
+        }
+    }
+}
+
 /// What a link's lock protects.
 #[derive(Default)]
 struct Inner {
     /// The run the puppet is in: rule 3.
-    run: Option<String>,
+    run: Option<Running>,
     /// The commands in flight, each by its id: rule 4.
     waiting: HashMap<String, oneshot::Sender<Outcome>>,
     /// Whether the stream has ended.
@@ -76,7 +103,20 @@ impl Link {
 
     /// The run the puppet is in, by its id: rule 3.
     pub fn run(&self) -> Option<String> {
+        self.inner().run.as_ref().map(|running| running.id.clone())
+    }
+
+    /// The run the puppet is in, with what it was handed for it: rule
+    /// 3.
+    pub fn running(&self) -> Option<Running> {
         self.inner().run.clone()
+    }
+
+    /// The decision of the run `id` has been answered.
+    pub fn answered(&self, id: &str) {
+        if let Some(running) = self.inner().run.as_mut().filter(|running| running.id == id) {
+            running.answered = true;
+        }
     }
 
     /// One thing the puppet said: rule 3, and an answer handed to
@@ -88,10 +128,14 @@ impl Link {
         };
         let mut inner = self.inner();
         match said {
-            Up::Hello { run, .. } => inner.run = run.map(|open| open.id),
-            Up::Run { id, .. } => inner.run = Some(id),
+            // A hello of the run already known leaves what is known of it.
+            Up::Hello { run, .. } => {
+                let answered = |id: &str| inner.run.as_ref().is_some_and(|running| running.id == id && running.answered);
+                inner.run = run.map(|open| Running { answered: answered(&open.id), id: open.id, request: open.request });
+            }
+            Up::Run { id, request } => inner.run = Some(Running { id, request, answered: false }),
             Up::Ended { run, .. } => {
-                if inner.run.as_deref() == Some(run.as_str()) {
+                if inner.run.as_ref().is_some_and(|running| running.id == run) {
                     inner.run = None;
                 }
             }

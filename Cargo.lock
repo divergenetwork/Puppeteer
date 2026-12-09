@@ -1693,6 +1693,7 @@ dependencies = [
  "diverge-sdk",
  "puppeteer-agent-library",
  "rmcp",
+ "rust_decimal",
  "schemars",
  "serde",
  "serde_json",

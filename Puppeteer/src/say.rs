@@ -19,9 +19,16 @@
 //!    error here, and is never sent to be refused there.
 //! 4. **A notification is never fatal.** A fatal one is a run's last
 //!    word, and no tool here says it.
-//! 5. **None of them ends the run.** A structured decision's answer
+//! 5. **A structured decision is said only as the answer to one.**
+//!    The puppet's run is one it was handed a structured decision
+//!    for; the answers are answers to that decision's questions, as
+//!    [`decision`](crate::decision) holds them; and they are said
+//!    once. Anything else is the tool's error, and nothing is said.
+//!    The others are said in a run of any kind.
+//! 6. **None of them ends the run.** A structured decision's answer
 //!    is what its run was for, and the run is still open after it.
 
+use diverge_sdk::container_proxy::inside::agent::run::request::Request;
 use diverge_sdk::provider::endpoints::containers::agents::run::server::response::AgenticLoopChunk;
 use puppeteer_agent_library::protocol::Down;
 use rmcp::model::JsonObject;
@@ -29,6 +36,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::commands::reached;
+use crate::decision;
+use crate::link::Link;
 use crate::puppets::Owner;
 use crate::state::Shared;
 
@@ -67,8 +76,9 @@ pub struct Decision {
     pub template: String,
     /// The puppet's number among the agents of that template.
     pub index: u64,
-    /// The puppet's answer to every question it was asked, by the
-    /// question's `id`, each as probabilities. A yes or no:
+    /// The puppet's answer to every question it was asked, and to no
+    /// other, by the question's `id`, each as probabilities from 0 to
+    /// 1; a choice's sum to 1, and a score's do. A yes or no:
     /// `{"noul": 0.8}`, how likely yes is. A choice:
     /// `{"probabilities": {"red": 0.7, "blue": 0.3}}`, one for every
     /// option, by its value. A score:
@@ -137,10 +147,41 @@ pub async fn audio_content(state: &Shared, owner: Owner, parameters: Media) -> R
     say(state, owner, &parameters.template, parameters.index, chunk("assistant_audio_content", json!({ "data": parameters.data, "mimeType": parameters.mime_type }))).await
 }
 
-/// `send_structured_decision`: the puppet's answers to a decision it
-/// was handed. Rule 5.
+/// `send_structured_decision`: the puppet's answers to the decision
+/// it was handed. Rule 5.
 pub async fn structured_decision(state: &Shared, owner: Owner, parameters: Decision) -> Result<Value, String> {
-    say(state, owner, &parameters.template, parameters.index, chunk("structured_decisions_response", json!({ "decisions": parameters.decisions }))).await
+    let link = reached(state, &owner, &parameters.template, parameters.index).await?;
+    decide(&link, parameters).await
+}
+
+/// [`structured_decision`], of the puppet whose stream is `link`. The
+/// rules, each the tool's error with nothing said:
+///
+/// 1. The puppet is in a run.
+/// 2. The run is one it was handed a structured decision for.
+/// 3. That decision has not been answered already.
+/// 4. The answers are answers to its questions.
+async fn decide(link: &Link, parameters: Decision) -> Result<Value, String> {
+    let puppet = format!("the puppet {} of the template {}", parameters.index, parameters.template.trim());
+    // Rule 1.
+    let Some(running) = link.running() else {
+        return Err(format!("{puppet} is in no run, and a structured decision is answered only in the run it was handed in: nothing was said"));
+    };
+    // Rule 2.
+    let Request::StructuredDecisions(asked) = &running.request else {
+        return Err(format!("{puppet} is in a run of the kind `{}`, and was handed no structured decision to answer: nothing was said", running.kind()));
+    };
+    // Rule 3.
+    if running.answered {
+        return Err(format!("{puppet} has answered the structured decision it was handed already, and a decision is answered once: nothing was said"));
+    }
+    // Rule 4.
+    decision::validate(&asked.questions, &parameters.decisions).map_err(|why| format!("that is no answer to the structured decision {puppet} was handed, and nothing was said: {why}"))?;
+    let chunk = Box::new(chunk("structured_decisions_response", json!({ "decisions": parameters.decisions }))?);
+    let run = running.id;
+    link.command(|id| Down::Emit { id, run: run.clone(), chunk }).await?;
+    link.answered(&run);
+    Ok(json!({ "sent": true }))
 }
 
 /// `send_notification`: a note in the puppet's run. Rule 4.
@@ -189,5 +230,35 @@ mod tests {
         assert!(serde_json::from_value::<Notification>(json!({ "template": "t", "index": 0, "message": "anything" })).is_ok());
         // A notification is never fatal: there is no way to say so.
         assert!(serde_json::from_value::<Notification>(json!({ "template": "t", "index": 0, "message": "x", "is_fatal": true })).is_err());
+    }
+
+    #[test]
+    fn a_structured_decision_is_said_only_as_the_answer_to_one() {
+        tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
+            let (link, mut commands) = Link::new();
+            let deciding = |decisions: Value| serde_json::from_value::<Decision>(json!({ "template": "t", "index": 0, "decisions": decisions })).expect("parameters");
+            let good = json!({ "ship": { "noul": 0.8 } });
+            // In no run, and in a run that is no decision's: nothing is said.
+            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string());
+            assert!(decide(&link, deciding(good.clone())).await.is_err_and(|why| why.contains("is in no run")));
+            link.heard(&json!({ "type": "run", "id": "c", "request": { "type": "chat", "messages": [] } }).to_string());
+            assert!(decide(&link, deciding(good.clone())).await.is_err_and(|why| why.contains("of the kind `chat`")));
+            // In a decision's run: what is no answer to it is not said.
+            link.heard(&json!({ "type": "ended", "run": "c", "cause": "end" }).to_string());
+            link.heard(&json!({ "type": "run", "id": "d", "request": { "type": "structured_decisions", "key": "k", "content": [], "questions": [{ "type": "noul", "id": "ship", "instructions": [] }] } }).to_string());
+            assert_eq!(link.running().expect("a run").kind(), "structured_decisions");
+            assert!(decide(&link, deciding(json!({ "ship": { "noul": 2 } }))).await.is_err_and(|why| why.contains("a probability is from 0 to 1")));
+            assert!(decide(&link, deciding(json!({}))).await.is_err_and(|why| why.contains("no answer to the question `ship`")));
+            assert!(commands.try_recv().is_err());
+            // An answer to it is said, once.
+            let puppet = async {
+                let said = serde_json::to_value(commands.recv().await.expect("a command")).expect("JSON");
+                assert_eq!((said["type"].clone(), said["run"].clone(), said["chunk"]["type"].clone(), said["chunk"]["decisions"]["ship"]["noul"].clone()), (json!("emit"), json!("d"), json!("structured_decisions_response"), json!(0.8)));
+                link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string());
+            };
+            let (sent, ()) = tokio::join!(decide(&link, deciding(good.clone())), puppet);
+            assert_eq!(sent, Ok(json!({ "sent": true })));
+            assert!(decide(&link, deciding(good)).await.is_err_and(|why| why.contains("answered once")));
+        });
     }
 }

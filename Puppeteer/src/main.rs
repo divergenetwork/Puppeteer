@@ -32,6 +32,7 @@ mod arguments;
 mod caller;
 mod commands;
 mod daemon;
+mod decision;
 mod link;
 mod mcp;
 mod page;

@@ -30,7 +30,7 @@ agent that declares it so, and each agent has its own puppets there.
 | tool | what it does |
 |---|---|
 | `create_puppet` | makes a puppet for the calling agent: `mode` (`eager` or `lazy`), and optionally `dependencies`, `extra_memory`, `extra_disk`. It answers the puppet's `template` and `index` |
-| `list_puppets` | the calling agent's puppets, each with the tools it depends on, whether it is running and whether it is in a run |
+| `list_puppets` | the calling agent's puppets, each with the tools it depends on, whether it is running, whether it is in a run, and of what kind |
 | `get_puppet_arguments` | everything one was made with: this tool as the puppet declares it, and the tools it depends on |
 | `delete_puppet` | deletes one, by its `template` and `index` |
 | `list_tools` | the tools a puppet is served, as the puppet sees them |
@@ -57,6 +57,8 @@ template's id and its index among the agents of that template.
 **A list that changes is not told.** It is asked for again.
 
 **Every `send_` tool says one chunk in the run the puppet is in.** A puppet in no run is its error, and nothing is said. None of them ends the run.
+
+**`send_structured_decision` is said only as the answer to one.** The puppet's run is one it was handed a structured decision for, the answers are held to that decision's questions, and they are said once. Anything else is its error, and nothing is said.
 
 A puppet is deleted only while it is in no run. An eager puppet is
 deleted as a lazy one is: the daemon keeps it running no longer, and

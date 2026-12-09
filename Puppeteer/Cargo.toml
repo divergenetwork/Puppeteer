@@ -24,6 +24,9 @@ rmcp = { version = "3.11.0", default-features = false, features = ["server", "tr
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# A structured decision's answers are probabilities, held to its
+# questions before a puppet says them.
+rust_decimal = { version = "1.43.0" }
 # The puppets, in the tool's database, through the proxy's loopback
 # pgwire: no TLS, since the proxy is beside the program.
 sqlx = { workspace = true }
