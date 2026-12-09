@@ -470,6 +470,9 @@ What the tool tells it, it does:
   tool has the puppet say it.
 - `end`: it ends the run. A run stays open until the tool ends it.
 - `autonomous`: refused. A lazy puppet begins no run of its own.
+- `kill`: it ends its program, and its container with it, as an agent
+  that crashed. In a run it is killed only with a notification, which
+  it says there as a fatal one first; in no run, only with none.
 - `list_tools`, `call_tool`, `list_resources`, `read_resource`: it
   makes that MCP exchange as itself, with the tools it is served, and
   answers what came back. Several run at once.

@@ -119,8 +119,8 @@ What it does with each is not its own to say.
   message that arrives while that run is open, a structured decision,
   a run of its own.
 - **What the tool tells it, it does**: say a chunk in the open run,
-  end the run, begin a run of its own, or make an MCP exchange with
-  the tools it is served.
+  end the run, begin a run of its own, make an MCP exchange with the
+  tools it is served, or end its program.
 - **It says nothing of its own.** A run's stream carries the chunks
   the tool had it say and no other, not even the message it was
   handed said back, and the run stays open until the tool ends it.
@@ -155,12 +155,13 @@ and gets exactly one `answer`:
 | `emit` | `run`, `chunk` | says that chunk in that run |
 | `end` | `run` | ends that run |
 | `autonomous` | | eager: asks for a run of its own, and answers when a run begins. Lazy: refuses |
+| `kill` | `notification`, in a run only | says the notification in its run as a fatal one, answers, and ends its program when the stream ends |
 | `list_tools` | `params`, optional | MCP `tools/list`, as itself |
 | `call_tool` | `params` | MCP `tools/call`, as itself |
 | `list_resources` | `params`, optional | MCP `resources/list`, as itself |
 | `read_resource` | `params` | MCP `resources/read`, as itself |
 
-`emit`, `end` and `autonomous` are done in the order they arrive. The
+`emit`, `end`, `autonomous` and `kill` are done in the order they arrive. The
 MCP commands run beside each other, and are answered as each is done.
 `autonomous` is answered when a run begins, however long that takes:
 `ok` where it is the puppet's own, and an error where another run
