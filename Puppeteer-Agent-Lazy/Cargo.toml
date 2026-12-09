@@ -15,3 +15,6 @@ path = "src/main.rs"
 # Everything the puppet is: this crate is its mode, its name and its
 # image.
 puppeteer-agent-library = { path = "../Puppeteer-Agent-Library" }
+# The version of Diverge the image is built for, which its release
+# reads here. The puppet uses the SDK through the library.
+diverge-sdk = { workspace = true }

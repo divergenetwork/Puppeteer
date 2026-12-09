@@ -1705,6 +1705,7 @@ dependencies = [
 name = "puppeteer-agent-eager"
 version = "1.0.0"
 dependencies = [
+ "diverge-sdk",
  "puppeteer-agent-library",
 ]
 
@@ -1712,6 +1713,7 @@ dependencies = [
 name = "puppeteer-agent-lazy"
 version = "1.0.0"
 dependencies = [
+ "diverge-sdk",
  "puppeteer-agent-library",
 ]
 
