@@ -17,9 +17,9 @@ more. There are two because how an agent is kept running is its
 image's to say, and no template says another.
 
 **The tool makes, lists and deletes puppets, has one make an MCP
-exchange, has one say something in its run, ends a run, and has an
-eager puppet begin one of its own.** It does not yet keep what a puppet
-is handed, or have the puppet say it back. The two puppets are whole.
+exchange, has one say something in its run, ends a run, has an eager
+puppet begin one of its own, and keeps what each puppet is handed in a
+queue its agent reads.** The two puppets are whole.
 
 ## The tool
 
@@ -30,7 +30,7 @@ agent that declares it so, and each agent has its own puppets there.
 | tool | what it does |
 |---|---|
 | `create_puppet` | makes a puppet for the calling agent: `mode` (`eager` or `lazy`), and optionally `dependencies`, `extra_memory`, `extra_disk`. It answers the puppet's `template` and `index` |
-| `list_puppets` | the calling agent's puppets, each with the tools it depends on, whether it is running, whether it is in a run, and of what kind |
+| `list_puppets` | the calling agent's puppets, each with the tools it depends on, whether it is running, whether it is in a run and of what kind, and how many things are in its queue |
 | `get_puppet_arguments` | everything one was made with: this tool as the puppet declares it, and the tools it depends on |
 | `delete_puppet` | deletes one, by its `template` and `index` |
 | `list_tools` | the tools a puppet is served, as the puppet sees them |
@@ -47,6 +47,9 @@ agent that declares it so, and each agent has its own puppets there.
 | `end_run` | ends the run a puppet is in |
 | `start_autonomous_run` | has an eager puppet begin a run of its own, and answers when it has |
 | `kill_puppet` | ends a puppet's program, as a crash does, with a fatal notification where it is in a run |
+| `read_messages` | reads what a puppet was handed, from its queue: first in, first out, `count` at most |
+| `mute` | holds back the messages that tell the calling agent of its queues, for up to 24 hours |
+| `unmute` | ends that mute |
 
 A puppet has no name: it is known as the daemon knows it, by its
 template's id and its index among the agents of that template.
@@ -71,7 +74,31 @@ template's id and its index among the agents of that template.
 
 A puppet is deleted only while it is in no run. An eager puppet is
 deleted as a lazy one is: the daemon keeps it running no longer, and
-stops it.
+stops it. Its queue is deleted with it.
+
+### What a puppet is handed
+
+Everything a puppet is handed is kept in its queue, in the tool's
+database: each message of a chat, each message that joins a run, and
+each structured decision.
+
+**`read_messages` reads a queue first in, first out, and each thing once.** `count` is how many are read at most, 1 where absent. A queue is read whether or not its puppet is reached.
+
+**A puppet says a thing back as it is read**, where it is still in the run the thing came in, and not before. That is where the puppet's log has what it was handed, and what whoever sent it and watches is answered with first. What came in a run that is over is read all the same, and said back nowhere.
+
+**The agent is told that a queue holds something by a message**, exactly this and nothing else, with one line for each of its puppets that has something new:
+
+```text
+<Puppeteer>
+Puppet {template}.{index} has {n} messages in its queue
+</Puppeteer>
+```
+
+**At most one such message every 60 seconds.** The first thing to come when none was sent in that time is told at once. Whatever comes before the time is up is told in one message, when it is up. `{n}` is everything that puppet's queue holds then.
+
+**`mute` holds the messages back**, for up to 24 hours from when it is asked. What came meanwhile is told in one message when the mute ends, or at `unmute`. A mute asked for during a mute takes its place. A mute holds nothing back from a queue, and nothing from being read.
+
+The tool is an eager one: it is kept running, because it keeps the time between those messages.
 
 The tool names the two puppets' images by digest, and both are
 placeholders until the puppets are first released: until then

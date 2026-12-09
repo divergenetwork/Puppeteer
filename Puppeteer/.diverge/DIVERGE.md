@@ -12,7 +12,7 @@
   },
   "memory": 134217728,
   "disk": 268435456,
-  "mode": "lazy",
+  "mode": "eager",
   "scope": "template",
   "api": true
 }
@@ -58,7 +58,7 @@ disk, a mount or an exposure cannot say which tool it is.
 | tool | what it does |
 |---|---|
 | `create_puppet` | makes a puppet for the calling agent: `mode` (`eager` or `lazy`), and optionally `dependencies`, `extra_memory`, `extra_disk`. It answers the puppet's `template` and `index` |
-| `list_puppets` | the calling agent's puppets, each with the tools it depends on, whether it is running, whether it is in a run, and of what kind |
+| `list_puppets` | the calling agent's puppets, each with the tools it depends on, whether it is running, whether it is in a run and of what kind, and how many things are in its queue |
 | `get_puppet_arguments` | everything one was made with: this tool as the puppet declares it, and the tools it depends on |
 | `delete_puppet` | deletes one, by its `template` and `index` |
 | `list_tools` | the tools a puppet is served, as the puppet sees them |
@@ -75,6 +75,9 @@ disk, a mount or an exposure cannot say which tool it is.
 | `end_run` | ends the run a puppet is in |
 | `start_autonomous_run` | has an eager puppet begin a run of its own, and answers when it has |
 | `kill_puppet` | ends a puppet's program, as a crash does, with a fatal notification where it is in a run |
+| `read_messages` | reads what a puppet was handed, from its queue: first in, first out, `count` at most |
+| `mute` | holds back the messages that tell the calling agent of its queues, for up to 24 hours |
+| `unmute` | ends that mute |
 
 - **A puppet has no name.** It is known as the daemon knows it: by its
   template's id and its index among the agents of that template. Two
@@ -119,18 +122,59 @@ disk, a mount or an exposure cannot say which tool it is.
   lives.
 - **A puppet is deleted only while it is in no run.** An eager puppet
   is deleted as a lazy one is: the daemon keeps it running no longer,
-  and stops it.
+  and stops it. Its queue is deleted with it.
+
+## What a puppet is handed
+
+Everything a puppet is handed is kept in its queue: each message of a
+chat, each message that joins a run, and each structured decision. The
+agent the puppet is of reads it with `read_messages`.
+
+- **A queue is read first in, first out, and each thing once.**
+  `count` is how many are read at most, 1 where absent. It is read
+  whether or not the puppet is reached.
+- **A puppet says a thing back as it is read**, where it is still in
+  the run the thing came in, and not before. That is where the
+  puppet's log has what it was handed, and what whoever sent it and
+  watches is answered with first. What came in a run that is over is
+  read all the same, and said back nowhere.
+- **What is not read stays**, whatever becomes of its run, until it is
+  read or its puppet is deleted.
+
+The agent is told that a queue holds something by a message, exactly
+this and nothing else, with one line for each of its puppets that has
+something new:
+
+```text
+<Puppeteer>
+Puppet {template}.{index} has {n} messages in its queue
+</Puppeteer>
+```
+
+- **At most one such message every 60 seconds.** The first thing to
+  come when none was sent in that time is told at once. Whatever comes
+  before the time is up is told in one message, when it is up.
+- **Everything that comes is told of.** `{n}` is everything that
+  puppet's queue holds then.
+- **`mute` holds the messages back**, for up to 24 hours from when it
+  is asked. What came meanwhile is told in one message when the mute
+  ends, or at `unmute`. A mute asked for during a mute takes its
+  place. A mute holds nothing back from a queue, and nothing from
+  being read.
 
 ## What it keeps
 
-Whose each puppet is, in its own database: the agent that made it, its
-template and its index, and what it was made with. Which run a puppet
-is in, and what it was handed for it, it has from the puppet's stream, and keeps only while that is
-open.
+In its own database: whose each puppet is, the agent that made it, its
+template and its index, and what it was made with; each puppet's
+queue; and, for each agent, when it was last told of its queues and
+until when it is muted. Which run a puppet is in it has from the
+puppet's stream, and keeps only while that is open.
 
 ## What it needs
 
-128 MiB of memory and 256 MiB of disk. It asks the daemon for leave to
-make an agent template and an agent, to tag an agent that has never
-run with its own tag, and to read and delete the agents that carry
-that tag: the puppets it made, and no other agent.
+128 MiB of memory and 256 MiB of disk. It is an eager tool: it is kept
+running, because it keeps the time between the messages it sends. It
+asks the daemon for leave to make an agent template and an agent, to
+tag an agent that has never run with its own tag, to read and delete
+the agents that carry that tag, the puppets it made and no other
+agent, and to send a message to the agents that declare it.
