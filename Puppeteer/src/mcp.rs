@@ -9,67 +9,54 @@ use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, Conte
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use schemars::JsonSchema;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::state::Shared;
-use crate::{NAME, caller, daemon};
-
-/// The parameters of a tool that takes none.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Nothing {}
-
-/// `hello`'s parameters.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Hello {
-    /// Who to greet. Absent, the world.
-    #[serde(default)]
-    pub name: Option<String>,
-}
+use crate::{NAME, caller, tools};
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 3] = ["hello", "greetings", "daemon_version"];
+pub const NAMES: [&str; 3] = ["create_puppet", "list_puppets", "delete_puppet"];
 
 /// Every tool, as `tools/list` states them.
-///
-/// A description is what an agent reads to decide whether to call the
-/// tool and how: say what it does, what it answers and what it keeps.
 pub fn all() -> Vec<Tool> {
     vec![
-        tool::<Hello>("hello", "Greet someone, and keep the greeting. Answers the greeting as it was kept: `id`, `said` and `greeter`, who asked for it."),
-        tool::<Nothing>("greetings", "The latest greetings kept, the newest first, as `greetings`: each with `id`, `said` and `greeter`."),
-        tool::<Nothing>("daemon_version", "The version of the Diverge daemon this tool runs under."),
+        tool::<tools::Create>(
+            "create_puppet",
+            "Make a puppet for the agent that calls this: an agent with no model, which does nothing of its own and only what the agent that made it has it do, through this tool. To everything else on the daemon it is an agent like any other: it is served tools, sent messages and asked for decisions. \
+             `name` is the calling agent's own name for it, 1 to 64 letters, digits, `-`, `_` and `.`. `mode` is required, and is how it is kept running: `eager`, always, so that it is reached at any time and may begin a run of its own; or `lazy`, only while something holds it, as when it is sent a message, so that it is reached only during a run. \
+             `dependencies` is the tools it depends on, each a dependency template; the daemon deploys them for it and serves them to it. Two puppets made with the same mode, dependencies and extras are agents of one template, and share any tool among them that is shared by template. A puppet has 128 MiB of memory and 256 MiB of disk: `extra_memory` and `extra_disk` are bytes beyond those, 0 where absent. None of these can be changed afterwards. \
+             Answers `name`, `mode`; `template` and `index`, which name the puppet on the daemon; and `memory` and `disk`, what it has in all, in bytes.",
+        ),
+        tool::<tools::List>(
+            "list_puppets",
+            "The puppets the calling agent made, and no other agent's, as `puppets`, sorted by `name`: each with `name`; `mode`, `eager` or `lazy`; `template` and `index`, which name it on the daemon; `memory` and `disk`, in bytes; `dependencies`, the digests of the images it depends on; `created`; and `status`, `created`, or `creating` for one that was not made whole. \
+             Each has also what the daemon says of it at this moment, where it said: `running`, whether its container is up, and `in_run`, whether it is in a run. A puppet is deleted only while `in_run` is false. \
+             `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again with `after` the last `name` answered. `before` asks for the page that ends just before one.",
+        ),
+        tool::<tools::Delete>(
+            "delete_puppet",
+            "Delete a puppet the calling agent made, by its `name` as `list_puppets` gives it: its container is stopped, an eager one's as a lazy one's, and it is gone from the daemon, with any tool that was its alone. It cannot be undone, and its name is free again. \
+             A puppet is deleted only while it is in no run: one that is in a run is this tool's error, and nothing is done. Answers `deleted`, true.",
+        ),
     ]
 }
 
-/// Call the tool `name` with `arguments`, for the caller `meta`
-/// attests. A tool's own failure is its error result, for the agent to
-/// read.
+/// Call the tool `name` with `arguments`. `meta` is what the daemon
+/// stamped the call with, which says who is calling: a puppet is the
+/// calling agent's. A tool's own failure is its error result, for the
+/// agent to read.
 async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObject) -> CallToolResult {
-    let outcome = async {
+    let outcome: Result<Value, String> = async {
         Ok(match name {
-            "hello" => {
-                let hello: Hello = parameters(arguments)?;
-                let greeter = caller::of_call(meta)?;
-                json!(state.greet(hello.name.as_deref(), &greeter).await?)
-            }
-            "greetings" => {
-                parameters::<Nothing>(arguments)?;
-                json!({ "greetings": state.store.latest(&state.client).await? })
-            }
-            "daemon_version" => {
-                parameters::<Nothing>(arguments)?;
-                Value::String(daemon::version(&state.client).await?)
-            }
+            "create_puppet" => tools::create(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "list_puppets" => tools::list(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "delete_puppet" => tools::delete(state, caller::agent(meta)?, parameters(arguments)?).await?,
             _ => return Err(format!("there is no tool named {name}")),
         })
     }
     .await;
     match outcome {
-        Ok(Value::String(said)) => CallToolResult::success(vec![ContentBlock::text(said)]),
         Ok(value) => CallToolResult::structured(value),
         Err(why) => CallToolResult::error(vec![ContentBlock::text(why)]),
     }
@@ -104,14 +91,8 @@ impl ServerHandler for Server {
         if !NAMES.contains(&request.name.as_ref()) {
             return Err(ErrorData::invalid_params(format!("there is no tool named {}", request.name), None));
         }
-        // rmcp moves a request's `_meta` into the context; the caller
-        // the daemon attested is read from whichever of the two has it.
-        let attested = |meta: &MetaObject| meta.0.contains_key(diverge_sdk::shared::mcp::KEY);
-        let meta = match request.meta.as_ref() {
-            Some(meta) if !attested(&context.meta) && attested(meta) => meta,
-            _ => &context.meta,
-        };
-        Ok(CallToolResponse::from(call(&self.0, &request.name, request.arguments.clone().unwrap_or_default(), meta).await))
+        let meta = caller::meta(&request, &context).clone();
+        Ok(CallToolResponse::from(call(&self.0, &request.name, request.arguments.unwrap_or_default(), &meta).await))
     }
 }
 
@@ -120,7 +101,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_name_is_a_tool() {
-        assert_eq!(all().iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>(), NAMES);
+    fn every_name_is_a_tool_and_no_description_breaks_a_line() {
+        let tools = all();
+        assert_eq!(tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>(), NAMES);
+        for tool in &tools {
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(!description.is_empty() && !description.contains('\n') && !description.contains("  "), "{}: {description:?}", tool.name);
+        }
     }
 }

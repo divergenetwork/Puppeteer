@@ -1,0 +1,257 @@
+//! A puppet, as the daemon has it: the template it is made from, and
+//! each thing asked of the daemon about one.
+//!
+//! A puppet is an agent of one of the two puppet images. This tool
+//! makes it and deletes it again, through the daemon, as itself.
+//!
+//! The rules:
+//!
+//! 1. **The two images are named here, by their digests**: see
+//!    [`EAGER`] and [`LAZY`]. A release of a puppet this tool is to
+//!    make is a new digest here, and a release of this tool.
+//! 2. **A puppet is made with this tool's own template**, as its
+//!    `puppeteer` argument, and with the tools it is to depend on
+//!    beside: it declares them all, and connects to this very tool.
+//! 3. **A puppet has no volume and no mount.**
+//! 4. **Every puppet this tool makes carries its tag**, and the daemon
+//!    lets this tool act on what carries it and on nothing else: see
+//!    [`register`](crate::register).
+
+use diverge_sdk::daemon::create::Inner;
+use diverge_sdk::daemon::endpoints::agents;
+use diverge_sdk::daemon::endpoints::agents::create::client::request::{Image, Reference};
+use diverge_sdk::daemon::endpoints::agents::templates::{AgentType, Template};
+use diverge_sdk::daemon::reference;
+use diverge_sdk::shared::containers::dependencies::Template as Dependency;
+use puppeteer_agent_library::{Arguments, Mode};
+
+use crate::state::Shared;
+
+/// The digest that stands where a puppet's image is not released yet:
+/// no image has it.
+const PLACEHOLDER: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The eager puppet's image, by its digest: rule 1.
+///
+/// PLACEHOLDER: Puppeteer-Agent-Eager has never been released. When
+/// it is, its digest goes here, and this tool is released after it.
+pub const EAGER: &str = PLACEHOLDER;
+
+/// The lazy puppet's image, by its digest: rule 1.
+///
+/// PLACEHOLDER: Puppeteer-Agent-Lazy has never been released. When it
+/// is, its digest goes here, and this tool is released after it.
+pub const LAZY: &str = PLACEHOLDER;
+
+/// The registry the puppets' images are fetched from.
+pub const REGISTRY: &str = "registry.diverge.network";
+
+/// The memory a puppet has with nothing more asked for, in bytes:
+/// what each image's document says. 128 MiB.
+pub const MEMORY: u64 = 134_217_728;
+
+/// The disk a puppet has with nothing more asked for, in bytes: what
+/// each image's document says. 256 MiB.
+pub const DISK: u64 = 268_435_456;
+
+/// The digest of the puppet of `mode`.
+pub fn digest(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Eager => EAGER,
+        Mode::Lazy => LAZY,
+    }
+}
+
+/// The repository of the puppet of `mode`, at [`REGISTRY`]. It is no
+/// part of a template's id: a reference says where the bytes are, not
+/// what the agent is.
+pub fn repository(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Eager => "diverge/puppeteer-agent-eager",
+        Mode::Lazy => "diverge/puppeteer-agent-lazy",
+    }
+}
+
+/// Whether the image of the puppet of `mode` is released, and so can
+/// be made an agent of.
+pub fn released(mode: Mode) -> bool {
+    digest(mode) != PLACEHOLDER
+}
+
+/// The template of a puppet of `mode`, with `extra_memory` and
+/// `extra_disk` bytes beyond its image's own, made by the tool whose
+/// dependency template is `puppeteer`, and depending on
+/// `dependencies` beside it: rules 2 and 3.
+pub fn template(mode: Mode, extra_memory: u64, extra_disk: u64, puppeteer: Dependency, dependencies: Vec<Dependency>) -> Template {
+    Template {
+        r#type: AgentType::default(),
+        image: Image { digest: digest(mode).to_string(), references: vec![Reference { registry: REGISTRY.to_string(), name: repository(mode).to_string() }] },
+        extra_memory,
+        extra_disk,
+        // The puppet's own type, so that what is written is what it reads.
+        arguments: serde_json::to_value(Arguments { puppeteer, dependencies }).unwrap_or_default(),
+        provider: None,
+        fuse_file_mounts: Vec::new(),
+        fuse_directory_mounts: Vec::new(),
+    }
+}
+
+/// A puppet, as a request names it: by its template and its number
+/// where the number is known, and by its name where it is not yet.
+pub fn named(agent_name: &str, placed: Option<(&str, u64)>) -> reference::Agent {
+    match placed {
+        Some((template, index)) => reference::Agent::TemplateIndex { template: template.to_string(), index },
+        None => reference::Agent::Name { name: agent_name.to_string() },
+    }
+}
+
+/// Make the template `template`, or find it made already. It answers
+/// the template's id: one made before, by this tool or by any other,
+/// is the same template, since its id is its contents.
+pub async fn make_template(state: &Shared, template: Template) -> Result<String, String> {
+    use agents::templates::create::client::execute::execute;
+    use agents::templates::create::client::request::Frame as Request;
+    use agents::templates::create::server::response::Frame as Answer;
+    let request = &Request { template, relay: None };
+    match state.daemon.open(&state.client, "the puppet's template", |handle| async move { execute(&handle, request).await }).await? {
+        Answer::Created(id) | Answer::Exists(id) => Ok(id),
+        Answer::Forbidden => Err("the daemon does not let this tool make an agent template".to_string()),
+        Answer::Error(error) => Err(format!("the puppet's template could not be made: {}", error.0)),
+    }
+}
+
+/// A puppet that was not made whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unmade {
+    /// Whether the daemon has an agent of it all the same: one made,
+    /// and then not tagged or not found.
+    pub left: bool,
+    /// Why.
+    pub why: String,
+}
+
+/// Make a puppet from the template `template`, with the name
+/// `agent_name`, which no agent on the daemon has; tag it `tag`; and
+/// answer its number among the agents of that template.
+///
+/// The daemon answers an agent made with nothing of it, so it is made
+/// with a name and then asked for by that name. It is tagged before it
+/// is asked for: this tool may ask only for what carries its tag.
+pub async fn make(state: &Shared, template: &str, agent_name: &str, tag: &str) -> Result<u64, Unmade> {
+    let unmade = |left: bool| move |why: String| Unmade { left, why };
+    use agents::create::client::execute::execute;
+    use agents::create::client::request::Frame as Request;
+    use agents::create::server::response::Frame as Answer;
+    let request = &Request { inner: Inner { template: template.to_string(), provider: None, volume_mounts: Vec::new(), fuse_file_mounts: Vec::new(), fuse_directory_mounts: Vec::new() }, name: Some(agent_name.to_string()), relay: None };
+    match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(unmade(false))? {
+        Answer::Created => {}
+        Answer::InUse => return Err(unmade(false)(format!("an agent on the daemon is named {agent_name} already"))),
+        Answer::Forbidden => return Err(unmade(false)("the daemon does not let this tool make an agent".to_string())),
+        Answer::Error(error) => return Err(unmade(false)(format!("the puppet could not be made: {}", error.0))),
+    }
+    use agents::tag::client::execute::execute as tagging;
+    use agents::tag::client::request::Frame as Tag;
+    use agents::tag::server::response::Frame as Tagged;
+    let request = &Tag { agent: named(agent_name, None), tags: vec![tag.to_string()], relay: None };
+    match state.daemon.open(&state.client, "the puppet", |handle| async move { tagging(&handle, request).await }).await.map_err(unmade(true))? {
+        Tagged::Tagged => {}
+        Tagged::NotFound => return Err(unmade(false)("the puppet was made, and is gone".to_string())),
+        Tagged::Forbidden => return Err(unmade(true)("the daemon does not let this tool tag the puppet it made".to_string())),
+        Tagged::Error(error) => return Err(unmade(true)(format!("the puppet could not be tagged: {}", error.0))),
+    }
+    match get(state, named(agent_name, None)).await.map_err(unmade(true))? {
+        Some(found) => Ok(found.index),
+        None => Err(unmade(false)("the puppet was made, and is gone".to_string())),
+    }
+}
+
+/// What the daemon says of a puppet now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    /// Its number among the agents of its template.
+    pub index: u64,
+    /// Whether its container is running.
+    pub running: bool,
+    /// Whether it is in a run.
+    pub in_run: bool,
+}
+
+/// The puppet `agent`, as the daemon has it now, or `None` where it
+/// has none.
+pub async fn get(state: &Shared, agent: reference::Agent) -> Result<Option<Found>, String> {
+    use agents::get::client::execute::execute;
+    use agents::get::client::request::Frame as Request;
+    use agents::get::server::response::Frame as Answer;
+    let request = &Request { agent, relay: None };
+    match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
+        Answer::Found(found) => Ok(Some(Found { index: found.index, running: found.deployed, in_run: found.active })),
+        Answer::NotFound => Ok(None),
+        Answer::Forbidden => Err("the daemon does not let this tool read the puppet".to_string()),
+        Answer::Error(error) => Err(format!("the puppet could not be read: {}", error.0)),
+    }
+}
+
+/// What a delete came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deleted {
+    /// The puppet is gone: deleted now, or not there to delete.
+    Gone,
+    /// It is in a run, or a tool that would go with it is in the
+    /// middle of a call: the daemon deletes no agent that is, and
+    /// nothing was done.
+    Active,
+}
+
+/// Delete the puppet `agent`: its container stopped, an eager one's
+/// kept no longer, and what was its alone gone with it.
+pub async fn delete(state: &Shared, agent: reference::Agent) -> Result<Deleted, String> {
+    use agents::delete::client::execute::execute;
+    use agents::delete::client::request::Frame as Request;
+    use agents::delete::server::response::Frame as Answer;
+    let request = &Request { agent, relay: None };
+    match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
+        Answer::Deleted | Answer::NotFound => Ok(Deleted::Gone),
+        Answer::Active => Ok(Deleted::Active),
+        Answer::Forbidden => Err("the daemon does not let this tool delete the puppet".to_string()),
+        Answer::Error(error) => Err(format!("the puppet could not be deleted: {}", error.0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A dependency template of the image `digest`.
+    fn dependency(digest: &str) -> Dependency {
+        serde_json::from_value(json!({ "image": { "digest": digest }, "extra_memory": 0, "extra_disk": 0, "arguments": {} })).expect("a template")
+    }
+
+    #[test]
+    fn a_puppet_is_made_with_this_tool_and_what_it_depends_on() {
+        let template = serde_json::to_value(template(Mode::Lazy, 0, 1024, dependency("sha256:aa"), vec![dependency("sha256:bb")])).expect("JSON");
+        assert_eq!(template["type"], "agent");
+        assert_eq!(template["image"], json!({ "digest": LAZY, "references": [{ "registry": REGISTRY, "name": "diverge/puppeteer-agent-lazy" }] }));
+        assert_eq!((template["extra_memory"].clone(), template["extra_disk"].clone()), (json!(0), json!(1024)));
+        assert_eq!(template["arguments"]["puppeteer"]["image"]["digest"], "sha256:aa");
+        assert_eq!(template["arguments"]["dependencies"][0]["image"]["digest"], "sha256:bb");
+        // What is written is what a puppet reads.
+        assert!(serde_json::from_value::<Arguments>(template["arguments"].clone()).is_ok());
+    }
+
+    #[test]
+    fn the_baseline_is_what_the_puppets_documents_say() {
+        for document in [include_str!("../../Puppeteer-Agent-Eager/.diverge/DIVERGE.md"), include_str!("../../Puppeteer-Agent-Lazy/.diverge/DIVERGE.md")] {
+            let document = document.replace("\r\n", "\n");
+            assert!(document.contains(&format!("\"memory\": {MEMORY},\n")), "a puppet's document states another memory");
+            assert!(document.contains(&format!("\"disk\": {DISK},\n")), "a puppet's document states another disk");
+        }
+    }
+
+    #[test]
+    fn a_puppet_is_named_by_its_number_once_that_is_known() {
+        assert_eq!(serde_json::to_value(named("puppet-main-1a2b3c4d", None)).expect("JSON"), json!({ "name": "puppet-main-1a2b3c4d" }));
+        assert_eq!(serde_json::to_value(named("puppet-main-1a2b3c4d", Some(("abc", 3)))).expect("JSON"), json!({ "template": "abc", "index": 3 }));
+    }
+}

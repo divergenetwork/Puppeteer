@@ -39,8 +39,9 @@ use std::sync::Arc;
 
 use diverge_sdk::shared::containers::info::Document;
 
-use crate::arguments::Arguments;
+pub use crate::arguments::Arguments;
 pub use crate::protocol::Mode;
+pub use crate::register::id_of;
 use crate::state::State;
 
 /// The program of the puppet of `mode`, whose image is named `name`:

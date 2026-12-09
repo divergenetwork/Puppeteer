@@ -33,7 +33,7 @@ use serde_json::Value;
 pub const PATH: &str = "/api/puppet";
 
 /// Which of the two puppets: how its image says it is kept running.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// Kept running for as long as it is. It holds its stream always,

@@ -1,5 +1,10 @@
-//! A Diverge tool, as a starting point: it greets, and keeps its
-//! greetings.
+//! Puppeteer: the tool an agent makes puppets with, and controls them
+//! through.
+//!
+//! A puppet is an agent with no model, of one of the two puppet
+//! images, which does nothing of its own. This tool makes one for the
+//! agent that asks, lists that agent's, and deletes them: see
+//! [`tools`].
 //!
 //! The program is an HTTP server on the container's loopback, at the
 //! port [`diverge_sdk::container_proxy::inside::port()`] names, and
@@ -9,8 +14,6 @@
 //! |---|---|---|
 //! | `POST /register` | the registration, once | [`register`] |
 //! | `/mcp` | the MCP server: the tools an agent calls | [`mcp`] |
-//! | `/frontend` | a page for a person | [`frontend`] |
-//! | `/api` | plain HTTP, for a caller that knows it | [`api`] |
 //!
 //! `--schema`, the program's one argument, prints the JSON Schema of
 //! the arguments it takes, which is the `schema` of the image's
@@ -22,15 +25,17 @@
 //! touches it at registration: the database and the daemon are reached
 //! on first use.
 
-mod api;
 mod arguments;
 mod caller;
 mod daemon;
-mod frontend;
 mod mcp;
+mod page;
+mod puppet;
+mod puppets;
 mod register;
 mod state;
 mod store;
+mod tools;
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -86,9 +91,7 @@ async fn serve() {
     let mcp = StreamableHttpService::new(move || Ok(mcp::Server(served.clone())), Arc::new(sessions), StreamableHttpServerConfig::default());
     let app = axum::Router::new()
         .route("/register", axum::routing::post(register::register))
-        .nest_service("/mcp", mcp)
-        .merge(frontend::routes(state.clone()))
-        .merge(api::routes(state));
+        .nest_service("/mcp", mcp);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
     axum::serve(listener, app).await.expect("the server stopped unexpectedly");
 }

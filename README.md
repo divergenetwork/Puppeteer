@@ -16,8 +16,29 @@ tool. Each puppet is its mode, its name and its image, and nothing
 more. There are two because how an agent is kept running is its
 image's to say, and no template says another.
 
-**The tool is not written yet.** [`Puppeteer`](Puppeteer) is still the
-scaffold it starts from. The two puppets are whole.
+**The tool makes, lists and deletes puppets, and no more yet.** Its end
+of the stream a puppet opens to it is not written, so a puppet that is
+made has nobody to tell and is told nothing. The two puppets are whole.
+
+## The tool
+
+An agent declares [`Puppeteer`](Puppeteer) among its dependencies, with
+no arguments and nothing beyond its image. It is one tool for every
+agent that declares it so, and each agent has its own puppets there.
+
+| tool | what it does |
+|---|---|
+| `create_puppet` | makes a puppet for the calling agent: `name`, `mode` (`eager` or `lazy`), and optionally `dependencies`, `extra_memory`, `extra_disk` |
+| `list_puppets` | the calling agent's puppets, with whether each is running and whether it is in a run |
+| `delete_puppet` | deletes one, by its `name` |
+
+A puppet is deleted only while it is in no run. An eager puppet is
+deleted as a lazy one is: the daemon keeps it running no longer, and
+stops it.
+
+The tool names the two puppets' images by digest, and both are
+placeholders until the puppets are first released: until then
+`create_puppet` refuses.
 
 ## A puppet
 

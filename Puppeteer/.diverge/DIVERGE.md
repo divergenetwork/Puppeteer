@@ -2,74 +2,83 @@
 {
   "type": "tool",
   "name": "puppeteer",
-  "description": "A starting point for a Diverge tool: it greets, and keeps its greetings.",
+  "description": "Makes puppets: agents with no model that do nothing of their own, and only what the agent that made them has them do.",
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "The arguments a tool of this image is made with.",
+    "description": "The arguments a tool of this image is made with: none. An agent\ndeclares the tool with `{}`.",
     "type": "object",
-    "properties": {
-      "greeting": {
-        "description": "What a greeting begins with. Absent, `Hello`.",
-        "type": "string",
-        "default": "Hello"
-      }
-    },
     "additionalProperties": false
   },
-  "memory": 268435456,
+  "memory": 134217728,
   "disk": 268435456,
   "mode": "lazy",
-  "scope": "instance",
-  "frontend": true,
+  "scope": "template",
   "api": true
 }
 ---
-# Scaffold tool
+# Puppeteer
 
-A tool that greets, and keeps its greetings. It is a starting point:
-every part a Diverge tool has is in it, each doing something small.
+The tool an agent makes puppets with, and controls them through.
+Source:
+[github.com/divergenetwork/Puppeteer](https://github.com/divergenetwork/Puppeteer).
 
-## Arguments
+A **puppet** is an agent with no model. To everything else on the
+daemon it is an agent like any other: it is served tools, it is sent
+messages, and it is asked for decisions. What it does with each is not
+its own to say: it does only what the agent that made it has it do.
+
+There are two, and a puppet is one or the other from the start:
+
+| | [eager](https://diverge.network/registry/diverge/puppeteer-agent-eager) | [lazy](https://diverge.network/registry/diverge/puppeteer-agent-lazy) |
+|---|---|---|
+| its container | kept running | run while something holds it |
+| reached | at any time | during a run |
+| a run of its own | when it is told to | never |
+
+## Declaring it
+
+An agent declares this tool among its dependencies, with no arguments
+and nothing beyond its image:
 
 ```json
-{ "greeting": "Hello" }
+{ "image": { "digest": "sha256:…", "references": [{ "registry": "registry.diverge.network", "name": "diverge/puppeteer" }] }, "extra_memory": 0, "extra_disk": 0, "arguments": {} }
 ```
 
-- **`greeting`:** what a greeting begins with. Absent, `Hello`.
+It is one tool for every agent that declares it so, and each agent has
+its own puppets there: no agent lists, or deletes, another's.
 
-It takes no credential.
+It makes a puppet only where it was declared exactly so. A puppet is
+told which tool it belongs to, and a registration tells this tool only
+its image and its arguments: one declared with extra memory, extra
+disk, a mount or an exposure cannot say which tool it is.
 
 ## Tools
 
 | tool | what it does |
 |---|---|
-| `hello` | greets `name`, or the world, and keeps the greeting |
-| `greetings` | the latest greetings kept, the newest first |
-| `daemon_version` | the version of the Diverge daemon it runs under |
+| `create_puppet` | makes a puppet for the calling agent: `name`, `mode` (`eager` or `lazy`), and optionally `dependencies`, `extra_memory`, `extra_disk` |
+| `list_puppets` | the calling agent's puppets, with whether each is running and whether it is in a run |
+| `delete_puppet` | deletes one, by its `name` |
 
-A greeting is kept with who asked for it: the agent or the account the
-daemon says is calling.
-
-## Frontend
-
-A page that lists the greetings and adds one.
-
-## API
-
-- `GET /api/greetings`: the latest greetings, the newest first, as
-  `{"greetings":[{"id":…,"said":…,"greeter":…}]}`.
-- `POST /api/greetings`, with `{"name":…}` or `{}`: greets, keeps the
-  greeting and answers it, `201`.
-
-A request from the public, through a public URL, is refused.
+- **A puppet's dependencies** are the tools it depends on, each a
+  dependency template. The daemon deploys them for the puppet and
+  serves them to it. Two puppets made with the same mode, dependencies
+  and extras are agents of one template.
+- **A puppet has 128 MiB of memory and 256 MiB of disk**, and what is
+  asked for beyond them.
+- **A puppet is deleted only while it is in no run.** An eager puppet
+  is deleted as a lazy one is: the daemon keeps it running no longer,
+  and stops it.
 
 ## What it keeps
 
-Its greetings, in its own database. A tool made from the same template
-has greetings of its own.
+Whose each puppet is, in its own database: the agent that made it, the
+name that agent gave it, and where the daemon has it.
 
 ## What it needs
 
-256 MiB of memory and 256 MiB of disk. It asks the daemon for no
-permission.
+128 MiB of memory and 256 MiB of disk. It asks the daemon for leave to
+make an agent template and an agent, to tag an agent that has never
+run with its own tag, and to read and delete the agents that carry
+that tag: the puppets it made, and no other agent.
