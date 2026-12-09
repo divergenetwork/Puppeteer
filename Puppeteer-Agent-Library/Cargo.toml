@@ -1,0 +1,40 @@
+[package]
+name = "puppeteer-agent-library"
+publish = false
+version = "1.0.0"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# The container's contract with the proxy beside it, and the chunks a
+# run is made of.
+diverge-sdk = { workspace = true }
+# The program's door: `/register`, `/run` as server-sent events, and
+# `/enqueue`.
+axum = { workspace = true }
+# A run's chunks, as the stream `/run` answers with, and the stream to
+# the tool.
+futures-util = { workspace = true, features = ["sink"] }
+# The MCP types a command and its answer are made of. The session with
+# the proxy is the SDK's.
+rmcp = { version = "3.11.0", default-features = false, features = ["client"] }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# The Puppeteer tool is named by the hash of its template, as the
+# daemon names it.
+sha2 = { version = "=0.11.1" }
+# The stream to the tool is a WebSocket, spoken over the body of a
+# request to the tool's API. The version the SDK itself depends on.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# A run's id.
+uuid = { version = "1.29.3", default-features = false, features = ["v4"] }
+# `time`: the wait before the tool is dialled again. `macros`: the
+# stream waits on several things at once. `io-util`: the pipe the
+# WebSocket is spoken through.
+tokio = { workspace = true, features = ["time", "macros", "io-util", "rt"] }

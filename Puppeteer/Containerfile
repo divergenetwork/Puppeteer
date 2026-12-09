@@ -26,7 +26,9 @@ WORKDIR /build
 # there, and only this one is built.
 COPY Cargo.toml Cargo.lock ./
 COPY Puppeteer Puppeteer
-COPY Puppeteer-Agent Puppeteer-Agent
+COPY Puppeteer-Agent-Library Puppeteer-Agent-Library
+COPY Puppeteer-Agent-Eager Puppeteer-Agent-Eager
+COPY Puppeteer-Agent-Lazy Puppeteer-Agent-Lazy
 
 RUN cargo build --release --locked -p puppeteer
 

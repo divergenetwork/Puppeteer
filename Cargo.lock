@@ -1700,20 +1700,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "puppeteer-agent"
+name = "puppeteer-agent-eager"
+version = "1.0.0"
+dependencies = [
+ "puppeteer-agent-library",
+]
+
+[[package]]
+name = "puppeteer-agent-lazy"
+version = "1.0.0"
+dependencies = [
+ "puppeteer-agent-library",
+]
+
+[[package]]
+name = "puppeteer-agent-library"
 version = "1.0.0"
 dependencies = [
  "axum",
  "diverge-sdk",
  "futures-util",
- "indexmap",
  "rmcp",
- "rust_decimal",
  "schemars",
  "serde",
  "serde_json",
- "sqlx",
+ "sha2",
  "tokio",
+ "tokio-tungstenite 0.30.0",
+ "uuid",
 ]
 
 [[package]]

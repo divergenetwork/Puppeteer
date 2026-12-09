@@ -1,4 +1,4 @@
-# Puppeteer-Agent's image: a musl binary on Alpine.
+# Puppeteer-Agent-Lazy's image: a musl binary on Alpine.
 #
 # The container proxy is NOT in this image. The host injects it at
 # runtime, beside the program.
@@ -6,7 +6,7 @@
 # Build from this repository's ROOT, since the crate is a member of its
 # workspace:
 #
-#     podman build -f Puppeteer-Agent/Containerfile .
+#     podman build -f Puppeteer-Agent-Lazy/Containerfile .
 #
 # The Diverge SDK comes from crates.io, so the build needs the network
 # and nothing else beside this repository.
@@ -26,20 +26,22 @@ WORKDIR /build
 # there, and only this one is built.
 COPY Cargo.toml Cargo.lock ./
 COPY Puppeteer Puppeteer
-COPY Puppeteer-Agent Puppeteer-Agent
+COPY Puppeteer-Agent-Library Puppeteer-Agent-Library
+COPY Puppeteer-Agent-Eager Puppeteer-Agent-Eager
+COPY Puppeteer-Agent-Lazy Puppeteer-Agent-Lazy
 
-RUN cargo build --release --locked -p puppeteer-agent
+RUN cargo build --release --locked -p puppeteer-agent-lazy
 
 # alpine:latest, by digest.
 FROM docker.io/library/alpine@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
 
-COPY --from=build /build/target/release/puppeteer-agent /usr/local/bin/puppeteer-agent
+COPY --from=build /build/target/release/puppeteer-agent-lazy /usr/local/bin/puppeteer-agent-lazy
 
 # The image's arguments schema and its description, read by the proxy.
-COPY Puppeteer-Agent/.diverge /.diverge
+COPY Puppeteer-Agent-Lazy/.diverge /.diverge
 
 # The program's own server, on the loopback: 8080, or whatever `PORT`
 # names. Nothing is exposed: the proxy the host injects is the only
 # thing that dials it, and it is beside it.
 
-ENTRYPOINT ["/usr/local/bin/puppeteer-agent"]
+ENTRYPOINT ["/usr/local/bin/puppeteer-agent-lazy"]

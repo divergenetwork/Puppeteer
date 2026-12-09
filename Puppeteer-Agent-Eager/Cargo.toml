@@ -1,0 +1,17 @@
+[package]
+name = "puppeteer-agent-eager"
+publish = false
+version = "1.0.0"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "puppeteer-agent-eager"
+path = "src/main.rs"
+
+[dependencies]
+# Everything the puppet is: this crate is its mode, its name and its
+# image.
+puppeteer-agent-library = { path = "../Puppeteer-Agent-Library" }

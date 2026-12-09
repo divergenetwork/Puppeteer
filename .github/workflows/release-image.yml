@@ -3,7 +3,7 @@
 # `latest`.
 #
 # It is not run by itself. Each image has a workflow of its own that
-# calls it, run by hand: `release-puppeteer.yml` for Puppeteer, `release-puppeteer-agent.yml` for Puppeteer-Agent.
+# calls it, run by hand: `release-puppeteer.yml` for Puppeteer, and one for each of the two agents.
 #
 # WHAT IT PUBLISHES
 #

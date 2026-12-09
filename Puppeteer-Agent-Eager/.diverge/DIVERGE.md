@@ -1,21 +1,20 @@
 ---
 {
   "type": "agent",
-  "name": "puppeteer-agent",
-  "description": "A starting point for a Diverge agent: no model, fixed words, and every thing an agent can do.",
+  "name": "puppeteer-agent-eager",
+  "description": "A puppet, kept running: an agent with no model that does only what the Puppeteer tool tells it.",
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "The arguments an agent of this image is made with.",
+    "description": "The arguments a puppet is made with. The Puppeteer tool writes\nthem when it makes the puppet.",
     "type": "object",
     "properties": {
-      "greeting": {
-        "description": "What the agent's greeting begins with. Absent, `Hello`.",
-        "type": "string",
-        "default": "Hello"
+      "puppeteer": {
+        "description": "The Puppeteer tool this puppet belongs to, as a dependency\ntemplate: its image, what it gets and what it is made with.\nThe puppet declares it as a dependency, connects to its API,\nand does what it is told there and nothing else.",
+        "$ref": "#/$defs/Template"
       },
       "dependencies": {
-        "description": "The tools the agent depends on: each a tool image, with what a\ntool of it gets and is made with. The daemon deploys them for\nthe agent when it starts, and serves them to it beside the\ntools attached to it. Absent, none.",
+        "description": "The other tools the puppet depends on: each a tool image, with\nwhat a tool of it gets and is made with. The daemon deploys\nthem for the puppet when it starts, and serves them to it\nbeside the tools attached to it. Absent, none.",
         "type": "array",
         "items": {
           "$ref": "#/$defs/Template"
@@ -24,6 +23,9 @@
       }
     },
     "additionalProperties": false,
+    "required": [
+      "puppeteer"
+    ],
     "$defs": {
       "Template": {
         "description": "One tool container an agent's program depends on: everything the\ncaller needs to deploy it that the tool's image does not say for\nitself, as fields and not as words. A tool container depends on\nnothing.\n\nA [`Container`](crate::shared::containers::request::Container) is an\nimage, two limits, mounts and arguments. The image and the\narguments are here, member for member. The limits are the image's\nown — the `memory` and the `disk` of its\n[document](crate::shared::containers::info::Document) — and what\nthis adds to each. The mounts are of two kinds, and a declaration\nmay name both:\n\n1. **The caller's volumes.** A [`provider`](Self::provider) the\n   tool runs on with the volumes of it the tool mounts, and files\n   and directories of providers' volumes served live over FUSE —\n   [`fuse_file_mounts`](Self::fuse_file_mounts) and\n   [`fuse_directory_mounts`](Self::fuse_directory_mounts) — each\n   named as a daemon's own tool template names it.\n2. **The agent's own files and directories.**\n   [`agent_fuse_file_mounts`](Self::agent_fuse_file_mounts) and\n   [`agent_fuse_directory_mounts`](Self::agent_fuse_directory_mounts),\n   each a path in the agent container served live at a path in the\n   tool container: the caller serves the agent container, a\n   `containers::fuse_serve` of the path, and mounts the tool, a\n   `fuse::mount` answered from it.\n\n# What the image says, and this does not\n\nThe image is a tool's: its document's `type` is `tool`, and a\ndeclaration of an agent's image is the registration's error. The\nsame image may be made into a standalone tool as well, from a tool\ntemplate; that is no bar to declaring it here. That document, and\nnot this, says:\n\n1. How the tool is kept running, its\n   [`mode`](crate::shared::containers::info::Mode): lazy or eager.\n2. How far it is shared, its\n   [`scope`](crate::shared::containers::info::Scope): one per\n   agent, or one for all.\n3. The memory and the disk it needs.\n\nSo two agents that declare one image declare one kind of tool, and\nno declaration says of an image what the image does not.\n\n# The agent's mounts are a lazy tool's of one agent\n\nAn agent mount is the declaring agent's own path, so there must be\none agent whose path it is, and that agent's run must be the\ntool's: only an image whose `mode` is `lazy` and whose `scope` is\n`instance` is declared with any. A declaration that names an agent\nmount of an image of any other mode or scope is the registration's\nerror.\n\n# The volumes are any tool's\n\nA provider and a volume mount are declared of an image of any\nmode and any scope. The rules, each the registration's error where\nit is not kept:\n\n1. **A provider only with volume mounts.** A\n   [`provider`](Self::provider) with no volume mount is refused. A\n   tool that names a provider runs on it and on no other; a tool\n   that names none runs where the caller chooses.\n2. **What is named exists.** The provider, and the provider of\n   every FUSE mount, is one the caller knows; every volume named is\n   one its provider lists when the agent registers; every volume is\n   served as the mount asks; and a mount of a volume on another\n   daemon names a record the caller has.\n3. **No permission is asked.** Naming a volume here takes no\n   `mount` over it, and naming another daemon's takes no `relay`\n   over its record: a declaration is the image's, and is deployed\n   as declared.\n4. **Held while declared.** A volume, a provider and another\n   daemon's record that the template names are in use for as long\n   as some agent's latest registration declares the template, and\n   none is deleted until no agent's does: an agent that registers\n   again without it, or is deleted, declares it no longer.\n\nWhat the tool may ask of the caller is not here: the tool's own\nprogram declares it at its registration, every time it starts, as a\nstandalone tool's does — see the `permissions` of the\n[`register`](crate::container_proxy::inside::register) answer.\n\nThere are no instructions: everything the caller deploys is a\nfield, and the caller needs no prose to choose it. The daemon's\nown tool templates are another thing: a record the daemon keeps,\nnamed by a hash, made by a request, of a tool's image, run as a standalone tool;\nthis is what an agent's program declares and a caller deploys.\n\nThere is no name. A dependency is named by its ID: the lowercase\nhexadecimal SHA-256 of its [`canonical`](crate::shared::canonical)\nbytes — this template as compact JSON, absent members omitted, the\nimage's `references` absent too, every object key sorted at every\ndepth, the `arguments` and the mounts included — sixty-four characters, which the caller computes over\n[`hashed`](Self::hashed). Two declarations with one id are one\ndependency, and a list that declares one twice is refused; the same\ntemplate deployed for the same agent, on whatever provider, is the\nsame dependency, and the same template declared under the same\nscope key, by whatever agent, is the same tool. The caller labels\nthe tool's MCP tools by the id when it merges lists, and the\nprogram knows which tool serves each by the keys under `_meta`, see\n[`shared::mcp`](crate::shared::mcp).",
@@ -385,80 +387,99 @@
       }
     }
   },
-  "memory": 268435456,
+  "memory": 134217728,
   "disk": 268435456,
   "chat": {
     "prompt_modalities": {
-      "image": false,
-      "audio": false,
-      "file": false
+      "image": true,
+      "audio": true,
+      "file": true
     }
   },
   "structured_decisions": {
     "prompt_modalities": {
-      "image": false,
-      "audio": false,
-      "file": false
+      "image": true,
+      "audio": true,
+      "file": true
     },
     "instruction_modalities": {
-      "image": false,
-      "audio": false,
-      "file": false
+      "image": true,
+      "audio": true,
+      "file": true
     },
     "choice_modalities": {
-      "image": false,
-      "audio": false,
-      "file": false
+      "image": true,
+      "audio": true,
+      "file": true
     }
   },
-  "mode": "lazy"
+  "mode": "eager"
 }
 ---
-# Scaffold agent
+# Puppeteer agent, eager
 
-An agent with no model, which answers with fixed words. It is a
-starting point: every thing a Diverge agent can do is in it, each done
-once.
+A puppet: an agent with no model, which does nothing of its own. It is
+made by the [Puppeteer](https://diverge.network/registry/diverge/puppeteer)
+tool, for the agent that asks that tool for one, and that agent
+controls it through the tool. Source:
+[github.com/divergenetwork/Puppeteer](https://github.com/divergenetwork/Puppeteer).
+
+It is **eager**: kept running for as long as it is. It holds its stream
+to the tool always, so the tool can have it call a tool at any time,
+and can tell it to begin a run of its own.
+
+The other puppet is
+[`puppeteer-agent-lazy`](https://diverge.network/registry/diverge/puppeteer-agent-lazy).
 
 ## Arguments
 
+The Puppeteer tool writes them when it makes the puppet. Nobody else
+has a reason to.
+
 ```json
-{ "greeting": "Hello", "dependencies": [] }
+{ "puppeteer": { "image": {…}, "extra_memory": 0, "extra_disk": 0, "arguments": {…} }, "dependencies": [] }
 ```
 
-- **`greeting`:** what the agent's greeting begins with. Absent,
-  `Hello`.
-- **`dependencies`:** the tools the agent depends on, each a tool
-  image with what a tool of it gets and is made with:
-  `{"image":{…},"extra_memory":0,"extra_disk":0,"arguments":{…}}`. The
-  daemon deploys them for the agent and serves them to it. Absent,
-  none.
+- **`puppeteer`:** the Puppeteer tool the puppet belongs to, as a
+  dependency template. The puppet declares it as a dependency and
+  connects to its API.
+- **`dependencies`:** the other tools the puppet depends on, each a
+  tool image with what a tool of it gets and is made with. The daemon
+  deploys them for the puppet and serves them to it. Absent, none.
 
 It takes no credential.
 
-## Chat
+## What it does
 
-It takes text, and no image, audio or file. By a message's first word:
+Whatever it is handed, it tells the tool, and does nothing else with:
 
-| the message | what the agent does |
-|---|---|
-| `call <tool> {…}` | calls that tool, by the name the agent is served it under, with those arguments |
-| `later` | asks for a run of its own, which begins when this one has ended |
-| `daemon` | says the daemon's version |
-| anything else | greets, says how many messages it and its image have answered, and names the tools it is served |
+- a chat's messages, and every message that arrives while that run is
+  open;
+- a structured decision;
+- a run of its own.
 
-## Structured decisions
+It takes text, images, audio and files alike, since it reads none of
+them.
 
-It answers every question evenly, whatever is asked: one half for a
-yes or no, and the same probability for every option and every level.
+What the tool tells it, it does:
+
+- `emit`: it says one chunk in the open run. **It says nothing the
+  tool did not tell it to**: not an answer, and not the message it was
+  handed said back. A message shows in the puppet's log only once the
+  tool has the puppet say it.
+- `end`: it ends the run. A run stays open until the tool ends it.
+- `autonomous`: it asks for a run of its own, which begins now, or
+  when the run in progress has ended.
+- `list_tools`, `call_tool`, `list_resources`, `read_resource`: it
+  makes that MCP exchange as itself, with the tools it is served, and
+  answers what came back. Several run at once.
 
 ## What it keeps
 
-How many messages it has answered, in its own database, and how many
-every agent of the image has answered, in the image's. It keeps no
-conversation.
+Nothing. The run in progress is in its memory, and the tool is told
+all of it again whenever the stream between them is made again.
 
 ## What it needs
 
-256 MiB of memory and 256 MiB of disk. It asks the daemon for no
-permission.
+128 MiB of memory and 256 MiB of disk. It asks the daemon for one
+permission: the API of the one Puppeteer tool it belongs to.

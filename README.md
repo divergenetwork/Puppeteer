@@ -7,21 +7,85 @@ its own.
 | image | folder | what it is |
 |---|---|---|
 | [`registry.diverge.network/diverge/puppeteer`](https://diverge.network/registry/diverge/puppeteer) | [`Puppeteer`](Puppeteer) | the tool an agent deploys puppets with, and controls them through |
-| [`registry.diverge.network/diverge/puppeteer-agent`](https://diverge.network/registry/diverge/puppeteer-agent) | [`Puppeteer-Agent`](Puppeteer-Agent) | the puppet: an agent with no model, which does what the tool tells it and nothing else |
+| [`registry.diverge.network/diverge/puppeteer-agent-eager`](https://diverge.network/registry/diverge/puppeteer-agent-eager) | [`Puppeteer-Agent-Eager`](Puppeteer-Agent-Eager) | the puppet that is kept running |
+| [`registry.diverge.network/diverge/puppeteer-agent-lazy`](https://diverge.network/registry/diverge/puppeteer-agent-lazy) | [`Puppeteer-Agent-Lazy`](Puppeteer-Agent-Lazy) | the puppet that runs while something holds it |
 
-An agent that has the Puppeteer tool deploys a puppet with it. The
-puppet is an agent like any other to everything else in Diverge: it
+[`Puppeteer-Agent-Library`](Puppeteer-Agent-Library) is no image: it is
+everything the two puppets are, and the protocol they speak with the
+tool. Each puppet is its mode, its name and its image, and nothing
+more. There are two because how an agent is kept running is its
+image's to say, and no template says another.
+
+**The tool is not written yet.** [`Puppeteer`](Puppeteer) is still the
+scaffold it starts from. The two puppets are whole.
+
+## A puppet
+
+A puppet is an agent like any other to everything else in Diverge: it
 is served tools, it is sent messages, and it is asked for decisions.
-What it does with each is not its own to say. It connects to the
-tool that deployed it, over that tool's API, and from then on every
-tool it calls and every word it answers is one the agent holding the
-tool told it to.
+What it does with each is not its own to say.
+
+- **It is made by the tool.** Its template's arguments name the
+  Puppeteer tool it belongs to, and the other tools it depends on. It
+  declares them all at its registration, and asks the daemon for one
+  thing: that tool's API.
+- **It opens a stream to the tool**: a WebSocket on the tool's API.
+- **What it is handed, it tells the tool**: a chat's messages, every
+  message that arrives while that run is open, a structured decision,
+  a run of its own.
+- **What the tool tells it, it does**: say a chunk in the open run,
+  end the run, begin a run of its own, or make an MCP exchange with
+  the tools it is served.
+- **It says nothing of its own.** A run's stream carries the chunks
+  the tool had it say and no other, not even the message it was
+  handed said back, and the run stays open until the tool ends it.
+
+| | eager | lazy |
+|---|---|---|
+| its container | kept running | run while something holds it |
+| its stream to the tool | always | only while a run is open |
+| MCP exchanges | at any time | during a run |
+| a run of its own | when the tool says | never |
+
+## The protocol
+
+Every message is text: one JSON object with a `type`. It is stated in
+full in [`protocol.rs`](Puppeteer-Agent-Library/src/protocol.rs).
+
+What the puppet says:
+
+| `type` | members | when |
+|---|---|---|
+| `hello` | `mode`; `run`: the open run in full, or `null` | first, on every connection |
+| `run` | `id`, `request` | a run began |
+| `enqueued` | `run`, `messages` | messages joined the open run |
+| `ended` | `run`, `cause`: `end` or `dropped` | the run is over |
+| `answer` | `id`; `ok` or `error` | the one answer to a command |
+
+What the tool says. Each is a command, with an `id` the tool chooses,
+and gets exactly one `answer`:
+
+| `type` | members | what the puppet does |
+|---|---|---|
+| `emit` | `run`, `chunk` | says that chunk in that run |
+| `end` | `run` | ends that run |
+| `autonomous` | | eager: asks for a run of its own. Lazy: refuses |
+| `list_tools` | `params`, optional | MCP `tools/list`, as itself |
+| `call_tool` | `params` | MCP `tools/call`, as itself |
+| `list_resources` | `params`, optional | MCP `resources/list`, as itself |
+| `read_resource` | `params` | MCP `resources/read`, as itself |
+
+`emit`, `end` and `autonomous` are done in the order they arrive. The
+MCP commands run beside each other, and are answered as each is done.
 
 ## Releasing
 
-Each image is released by hand, from Actions: **release puppeteer** or
-**release puppeteer-agent**. The version is the `version` in the
-image's own `Cargo.toml`.
+Each image is released by hand, from Actions: **release puppeteer**,
+**release puppeteer-agent-eager** or **release puppeteer-agent-lazy**.
+The version is the `version` in the image's own `Cargo.toml`.
+
+The tool names the two puppets' images by digest, so the puppets are
+released first, and the tool after them with their digests in it.
 
 ## License
 

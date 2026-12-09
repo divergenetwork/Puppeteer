@@ -1,8 +1,9 @@
 # Puppeteer: a tool that deploys agents and controls them entirely, and
-# the agent it deploys. Each member is one of its images.
+# the two agents it deploys. Each member is one of its images, but the
+# library the two agents are made of.
 [workspace]
 resolver = "3"
-members = ["Puppeteer", "Puppeteer-Agent"]
+members = ["Puppeteer", "Puppeteer-Agent-Library", "Puppeteer-Agent-Eager", "Puppeteer-Agent-Lazy"]
 
 [workspace.package]
 edition = "2024"

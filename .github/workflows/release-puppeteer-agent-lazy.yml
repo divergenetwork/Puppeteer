@@ -1,17 +1,17 @@
-# Releases Puppeteer-Agent's image, `puppeteer-agent`, to registry.diverge.network,
+# Releases Puppeteer-Agent-Lazy's image, `puppeteer-agent-lazy`, to registry.diverge.network,
 # by hand: Actions, this workflow, Run workflow.
 #
-# Its version is the `version` of `Puppeteer-Agent/Cargo.toml`. It is tagged
+# Its version is the `version` of `Puppeteer-Agent-Lazy/Cargo.toml`. It is tagged
 # with that and with `latest`. What it does is `release-image.yml`.
 
-name: release puppeteer-agent
+name: release puppeteer-agent-lazy
 
 on:
   workflow_dispatch:
 
 # One release of this image at a time, and none cut short.
 concurrency:
-  group: release-puppeteer-agent
+  group: release-puppeteer-agent-lazy
   cancel-in-progress: false
 
 permissions:
@@ -22,5 +22,5 @@ jobs:
   release:
     uses: ./.github/workflows/release-image.yml
     with:
-      image: puppeteer-agent
-      folder: Puppeteer-Agent
+      image: puppeteer-agent-lazy
+      folder: Puppeteer-Agent-Lazy
