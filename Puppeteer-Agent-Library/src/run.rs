@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::protocol::Cause;
 use crate::register;
+use crate::runs::Refused;
 use crate::state::Shared;
 
 /// A refusal: a status, and `{"kind":…,"error":…}`.
@@ -51,7 +52,8 @@ impl Drop for LetGo {
 ///
 /// 1. A run before the registration is `409 {"kind":"unregistered"}`.
 /// 2. One run at a time: a run while another is open is
-///    `409 {"kind":"busy"}`.
+///    `409 {"kind":"busy"}`. A puppet that was killed begins none:
+///    `409 {"kind":"dying"}`.
 /// 3. Otherwise `200`, as server-sent events: every `data:` one chunk
 ///    of the run, as JSON. Whatever was handed is taken as it is, and
 ///    told to the tool.
@@ -64,8 +66,10 @@ pub async fn run(State(state): State<Shared>, Json(request): Json<Request>) -> R
         return Err(refused(StatusCode::CONFLICT, "unregistered", "no agent has been registered"));
     }
     // Rule 2.
-    let Some((id, chunks)) = state.runs.begin(request).await else {
-        return Err(refused(StatusCode::CONFLICT, "busy", "a run is in progress"));
+    let (id, chunks) = match state.runs.begin(request).await {
+        Ok(begun) => begun,
+        Err(Refused::Busy) => return Err(refused(StatusCode::CONFLICT, "busy", "a run is in progress")),
+        Err(Refused::Dying) => return Err(refused(StatusCode::CONFLICT, "dying", "the agent was killed, and is ending")),
     };
     // Rules 3 and 4.
     let held = LetGo { state, id };

@@ -23,10 +23,17 @@
 //!    where it is not. One asked for while a run is open is refused at
 //!    once. A command that waits when its stream ends is answered by
 //!    nobody: whoever sent it sees the stream end.
+//! 6. **A puppet that is killed is dying from then, for good.** In a
+//!    run, it is killed only with a notification, which is said in
+//!    that run as a fatal one; in no run, only with none. The check
+//!    and the dying are one step under the lock, so no run begins
+//!    between them. A dying puppet begins no run, and its open run
+//!    stays open: the program's end is what ends it.
 
 use diverge_sdk::container_proxy::inside::agent::run::request::{Message, Request};
 use diverge_sdk::provider::endpoints::containers::agents::run::server::response::AgenticLoopChunk;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::protocol::{Cause, Mode, Open, Up};
@@ -39,11 +46,23 @@ const HELD: usize = 64;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Closed;
 
+/// Why a run did not begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// A run is open already: rule 1.
+    Busy,
+    /// The puppet is dying: rule 6.
+    Dying,
+}
+
 /// The run in progress, and the stream it is told on.
 pub struct Runs {
     inner: Mutex<Inner>,
     /// Whether a run is open, for whoever waits on it.
     open: watch::Sender<bool>,
+    /// Whether the puppet is dying: rule 6. Set under the lock, and
+    /// never unset.
+    dying: AtomicBool,
 }
 
 /// What the lock protects.
@@ -69,7 +88,7 @@ struct Run {
 
 impl Default for Runs {
     fn default() -> Self {
-        Runs { inner: Mutex::default(), open: watch::Sender::new(false) }
+        Runs { inner: Mutex::default(), open: watch::Sender::new(false), dying: AtomicBool::new(false) }
     }
 }
 
@@ -88,12 +107,20 @@ impl Runs {
         self.open.subscribe()
     }
 
+    /// Whether the puppet is dying: rule 6.
+    pub fn dying(&self) -> bool {
+        self.dying.load(Ordering::Acquire)
+    }
+
     /// Begin a run on what `/run` was handed: its id, and the chunks
-    /// it is to say. `None` is rule 1.
-    pub async fn begin(&self, request: Request) -> Option<(String, mpsc::Receiver<AgenticLoopChunk>)> {
+    /// it is to say. An error is rule 1, or rule 6.
+    pub async fn begin(&self, request: Request) -> Result<(String, mpsc::Receiver<AgenticLoopChunk>), Refused> {
         let mut inner = self.inner.lock().await;
+        if self.dying() {
+            return Err(Refused::Dying);
+        }
         if inner.run.is_some() {
-            return None;
+            return Err(Refused::Busy);
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (out, chunks) = mpsc::channel(HELD);
@@ -112,7 +139,7 @@ impl Runs {
         }
         inner.run = Some(Run { told: Open { id: id.clone(), request, enqueued: Vec::new() }, out });
         self.open.send_replace(true);
-        Some((id, chunks))
+        Ok((id, chunks))
     }
 
     /// Messages for the open run: rule 3.
@@ -187,6 +214,41 @@ impl Runs {
     pub async fn forget_own(&self, command: &str) {
         self.inner.lock().await.waiting.retain(|waiting| waiting != command);
     }
+
+    /// Kill the puppet: rule 6. `notification` is what its fatal
+    /// notification says. An error is a notification in no run, none
+    /// in a run, or a puppet dying already, and nothing done.
+    /// Otherwise the puppet is dying, and the notification has been
+    /// said in its run, where it is in one: a run the proxy let go of
+    /// at that moment has nobody to say it to, and the puppet is dying
+    /// all the same.
+    pub async fn kill(&self, notification: Option<Value>) -> Result<(), String> {
+        let last = notification.map(fatal).transpose()?;
+        let said = {
+            let inner = self.inner.lock().await;
+            if self.dying() {
+                return Err("the puppet is dying already".to_string());
+            }
+            let said = match (&inner.run, last) {
+                (Some(_), None) => return Err("the puppet is in a run, and one killed in a run says why in it: a notification is required".to_string()),
+                (None, Some(_)) => return Err("the puppet is in no run, so there is none to say a notification in: it is killed in no run with no notification".to_string()),
+                (Some(run), Some(last)) => Some((run.out.clone(), last)),
+                (None, None) => None,
+            };
+            self.dying.store(true, Ordering::Release);
+            said
+        };
+        // Outside the lock: the proxy takes chunks at its own pace.
+        if let Some((out, last)) = said {
+            let _ = out.send(last).await;
+        }
+        Ok(())
+    }
+}
+
+/// The fatal notification that says `message`: a run's last word.
+fn fatal(message: Value) -> Result<AgenticLoopChunk, String> {
+    serde_json::from_value(json!({ "type": "notification", "is_fatal": true, "message": message })).map_err(|error| format!("that is not a notification: {error}"))
 }
 
 #[cfg(test)]
@@ -206,7 +268,7 @@ mod tests {
             // No run: nothing joins.
             assert_eq!(runs.enqueue(vec![message("a")]).await, Err(Closed));
             let (id, mut chunks) = runs.begin(Request::Chat { messages: vec![message("a")] }).await.expect("a run");
-            assert!(runs.begin(Request::Autonomous).await.is_none());
+            assert_eq!(runs.begin(Request::Autonomous).await.err(), Some(Refused::Busy));
             assert_eq!(runs.enqueue(vec![message("b")]).await, Ok(()));
             // A stream that begins now hears the run in full, once.
             let (_up, mut said) = runs.attach(Mode::Lazy).await;
@@ -254,6 +316,33 @@ mod tests {
             assert!(matches!(said.recv().await, Some(Up::Answer { id, outcome: crate::protocol::Outcome::Error(why) }) if id == "4" && why.contains("a chat run began")));
             // One that could not be asked for waits no longer.
             runs.forget_own("4").await;
+        });
+    }
+
+    #[test]
+    fn a_puppet_is_killed_with_a_notification_in_a_run_and_with_none_in_none() {
+        tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
+            // In no run: a notification is the error, and the puppet lives.
+            let runs = Runs::default();
+            assert!(runs.kill(Some(json!("why"))).await.is_err_and(|why| why.contains("is in no run")));
+            assert!(!runs.dying());
+            assert_eq!(runs.kill(None).await, Ok(()));
+            assert!(runs.dying());
+            // Dying, it begins no run, and is not killed twice.
+            assert_eq!(runs.begin(Request::Autonomous).await.err(), Some(Refused::Dying));
+            assert!(runs.kill(None).await.is_err_and(|why| why.contains("dying already")));
+            // In a run: none is the error, and the puppet lives.
+            let runs = Runs::default();
+            let (id, mut chunks) = runs.begin(Request::Autonomous).await.expect("a run");
+            assert!(runs.kill(None).await.is_err_and(|why| why.contains("a notification is required")));
+            assert!(!runs.dying());
+            // With one, it is said as fatal, and the run stays open.
+            assert_eq!(runs.kill(Some(json!({ "why": "done" }))).await, Ok(()));
+            assert!(runs.dying());
+            let last = serde_json::to_value(chunks.recv().await.expect("a chunk")).expect("JSON");
+            assert_eq!((&last["type"], &last["is_fatal"], &last["message"]), (&json!("notification"), &json!(true), &json!({ "why": "done" })));
+            assert!(*runs.watch().borrow());
+            assert_eq!(runs.emit(&id, crate::tests::said("more")).await, Ok(()));
         });
     }
 }

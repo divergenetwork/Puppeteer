@@ -21,6 +21,14 @@
 //!
 //! A dial that fails is tried again after [`FIRST`], and each time
 //! after twice as long, up to [`LONGEST`].
+//!
+//! # Where the puppet dies
+//!
+//! A puppet that was killed ends its program when the stream it was
+//! killed on ends, with the status [`KILLED`]: see
+//! [`protocol`](crate::protocol), rule 7. The program is the
+//! container's own, so the container ends with it, and the daemon
+//! takes that as it takes any container that exits on its own.
 
 use std::time::Duration;
 
@@ -54,6 +62,9 @@ const PIPE: usize = 64 * 1024;
 /// How long the stream's end waits for the tool to close its side.
 const CLOSING: Duration = Duration::from_secs(5);
 
+/// The status a killed puppet's program ends with.
+const KILLED: i32 = 1;
+
 /// Keep the stream, for the container's life: see the module.
 pub async fn keep(state: Shared) {
     let mut open = state.runs.watch();
@@ -67,6 +78,11 @@ pub async fn keep(state: Shared) {
             Ok(socket) => {
                 wait = FIRST;
                 session(&state, socket).await;
+                // Killed on that stream, which has ended: the answer
+                // went before it did.
+                if state.runs.dying() {
+                    std::process::exit(KILLED);
+                }
             }
             Err(why) => eprintln!("the Puppeteer tool could not be reached: {why}"),
         }
@@ -140,17 +156,21 @@ async fn dial(state: &Shared) -> Result<WebSocketStream<DuplexStream>, String> {
 ///    MCP command is a task of its own, answered when it is done, and
 ///    `autonomous` is answered when a run begins.
 /// 3. **The lazy puppet ends the stream** when no run is open, no MCP
-///    command is in flight and nothing waits to be said.
+///    command is in flight and nothing waits to be said. One that was
+///    killed does not: the tool ends that stream, once it has the
+///    answer.
 /// 4. **The stream's end leaves the run as it is.** The next stream's
 ///    hello states it. An MCP command still in flight is dropped
 ///    unanswered: whoever sent it sees the stream end.
+/// 5. **A killed puppet's stream ends without the closing**: there is
+///    no next stream, and the program ends as soon as this returns.
 pub(crate) async fn session<S: AsyncRead + AsyncWrite + Unpin>(state: &Shared, mut socket: WebSocketStream<S>) {
     let (up, mut said) = state.runs.attach(state.mode).await;
     let mut open = state.runs.watch();
     let mut commands = JoinSet::new();
     loop {
         // Rule 3.
-        if state.mode == Mode::Lazy && !*open.borrow_and_update() && commands.is_empty() && said.is_empty() {
+        if state.mode == Mode::Lazy && !state.runs.dying() && !*open.borrow_and_update() && commands.is_empty() && said.is_empty() {
             break;
         }
         tokio::select! {
@@ -187,6 +207,10 @@ pub(crate) async fn session<S: AsyncRead + AsyncWrite + Unpin>(state: &Shared, m
     }
     // Rule 4.
     state.runs.detach().await;
+    // Rule 5.
+    if state.runs.dying() {
+        return;
+    }
     let _ = socket.close(None).await;
     let _ = tokio::time::timeout(CLOSING, async { while let Some(Ok(_)) = socket.next().await {} }).await;
 }
@@ -205,6 +229,9 @@ pub(crate) async fn session<S: AsyncRead + AsyncWrite + Unpin>(state: &Shared, m
 ///    [`runs`](crate::runs). It waits for as long as that takes. One
 ///    that arrives while a run is open, and one the proxy refuses, are
 ///    answered at once, with why.
+/// 5. `kill` is answered at once: with why not, or `ok`, from which
+///    the puppet is dying: see [`runs`](crate::runs). A dying puppet
+///    does no command, and answers each with that.
 async fn command(state: &Shared, text: &str, commands: &mut JoinSet<Up>) -> Option<Up> {
     // Rule 1.
     let value: Value = serde_json::from_str(text).ok()?;
@@ -215,7 +242,13 @@ async fn command(state: &Shared, text: &str, commands: &mut JoinSet<Up>) -> Opti
         Err(error) => return Some(Up::answer(id, Err(format!("not a command: {error}")))),
     };
     let done = |outcome: Result<(), String>| outcome.map(|()| Value::Null);
+    // Rule 5.
+    if state.runs.dying() {
+        return Some(Up::answer(id, Err("the puppet was killed, and does nothing more".to_string())));
+    }
     match down {
+        // Rule 5.
+        Down::Kill { notification, .. } => Some(Up::answer(id, done(state.runs.kill(notification).await))),
         Down::Emit { run, chunk, .. } => Some(Up::answer(id, done(state.runs.emit(&run, *chunk).await))),
         Down::End { run, .. } => Some(Up::answer(id, done(if state.runs.end(&run, Cause::End).await { Ok(()) } else { Err(format!("no run {run} is open")) }))),
         // Rule 3.
@@ -312,6 +345,41 @@ mod tests {
             // With no run open, the lazy puppet ends the stream.
             assert!(matches!(tokio::time::timeout(CLOSING, tool.next()).await, Ok(Some(Ok(Message::Close(_))))));
             drop(tool);
+            tokio::time::timeout(CLOSING, puppet).await.expect("the stream ended").expect("no panic");
+        });
+    }
+
+    #[test]
+    fn a_killed_puppet_says_why_and_keeps_the_stream_for_the_tool_to_end() {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().expect("a runtime").block_on(async {
+            let state = Arc::new(State::new(Mode::Lazy));
+            let (id, mut chunks) = state.runs.begin(Handed::Autonomous).await.expect("a run");
+            let (ours, theirs) = tokio::io::duplex(PIPE);
+            let mut tool = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
+            let puppet = {
+                let state = state.clone();
+                tokio::spawn(async move { session(&state, WebSocketStream::from_raw_socket(ours, Role::Client, None).await).await })
+            };
+            assert_eq!(heard(&mut tool).await["type"], "hello");
+            // In a run, with no notification: refused, and the puppet lives.
+            say(&mut tool, json!({ "type": "kill", "id": "1" })).await;
+            assert!(heard(&mut tool).await["error"].is_string());
+            assert!(!state.runs.dying());
+            // With one: it is the run's last word, and the puppet is dying.
+            say(&mut tool, json!({ "type": "kill", "id": "2", "notification": "done" })).await;
+            assert_eq!(heard(&mut tool).await, json!({ "type": "answer", "id": "2", "ok": null }));
+            assert!(state.runs.dying());
+            let last = serde_json::to_value(chunks.recv().await.expect("a chunk")).expect("JSON");
+            assert_eq!((&last["is_fatal"], &last["message"]), (&json!(true), &json!("done")));
+            // Dying, it does nothing more, and says nothing more in the run.
+            say(&mut tool, json!({ "type": "emit", "id": "3", "run": id, "chunk": { "type": "assistant_text_content", "text": "more" } })).await;
+            assert!(heard(&mut tool).await["error"].is_string());
+            say(&mut tool, json!({ "type": "end", "id": "4", "run": id })).await;
+            assert!(heard(&mut tool).await["error"].is_string());
+            assert!(chunks.try_recv().is_err());
+            // The stream is the tool's to end: the puppet's session ends with it.
+            assert!(!puppet.is_finished());
+            tool.close(None).await.expect("closed");
             tokio::time::timeout(CLOSING, puppet).await.expect("the stream ended").expect("no panic");
         });
     }

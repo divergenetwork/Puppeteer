@@ -28,6 +28,16 @@
 //! 6. **MCP's own shapes pass through unchanged**: a command's
 //!    `params` are the MCP request's, and its answer's `ok` is the MCP
 //!    result.
+//! 7. **`kill` ends the puppet's program**, and with it its container.
+//!    In a run it carries a `notification`, which the puppet says in
+//!    that run as a fatal notification, the run's last word; in no run
+//!    it carries none. One without a notification in a run, and one
+//!    with a notification in no run, are answered with an error, and
+//!    the puppet lives. Otherwise the answer is `ok`, and from then
+//!    the puppet does no other command and begins no run. It ends its
+//!    program when the stream ends, and not before: the tool ends the
+//!    stream once it has the answer, so the answer is never lost to
+//!    the death it announces.
 
 use diverge_sdk::container_proxy::inside::agent::run::request::{Message, Request};
 use diverge_sdk::provider::endpoints::containers::agents::run::server::response::AgenticLoopChunk;
@@ -156,6 +166,15 @@ pub enum Down {
         /// The command's id.
         id: String,
     },
+    /// End the puppet's program: rule 7.
+    Kill {
+        /// The command's id.
+        id: String,
+        /// What the fatal notification says, any JSON: present in a
+        /// run, absent in none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notification: Option<Value>,
+    },
     /// MCP `tools/list`, as the puppet.
     ListTools {
         /// The command's id.
@@ -237,6 +256,8 @@ mod tests {
         assert!(serde_json::from_value::<Down>(json!({ "type": "emit", "id": "1", "run": "r", "chunk": { "type": "nothing" } })).is_err());
         assert_eq!(serde_json::from_value::<Down>(json!({ "type": "end", "id": "2", "run": "r" })).expect("end"), Down::End { id: "2".to_string(), run: "r".to_string() });
         assert_eq!(serde_json::from_value::<Down>(json!({ "type": "autonomous", "id": "3" })).expect("autonomous"), Down::Autonomous { id: "3".to_string() });
+        assert_eq!(serde_json::from_value::<Down>(json!({ "type": "kill", "id": "8" })).expect("kill"), Down::Kill { id: "8".to_string(), notification: None });
+        assert_eq!(serde_json::from_value::<Down>(json!({ "type": "kill", "id": "9", "notification": { "why": "done" } })).expect("kill"), Down::Kill { id: "9".to_string(), notification: Some(json!({ "why": "done" })) });
         assert!(matches!(serde_json::from_value(json!({ "type": "list_tools", "id": "4" })), Ok(Down::ListTools { params: None, .. })));
         assert!(matches!(serde_json::from_value(json!({ "type": "call_tool", "id": "5", "params": { "name": "memory_remember", "arguments": { "text": "hi" } } })), Ok(Down::CallTool { .. })));
         assert!(matches!(serde_json::from_value(json!({ "type": "list_resources", "id": "6" })), Ok(Down::ListResources { params: None, .. })));
