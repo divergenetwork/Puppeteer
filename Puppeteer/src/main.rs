@@ -8,6 +8,9 @@
 //! with the tools that puppet is served: see [`commands`]. And it has
 //! a puppet say something in the run it is in, see [`say`], ends that
 //! run, and has an eager puppet begin one of its own: see [`runs`].
+//! And it keeps what each puppet is handed, in a queue the agent reads,
+//! see [`queue`] and [`read`], and tells the agent when one holds
+//! something: see [`notices`].
 //!
 //! The program is an HTTP server on the container's loopback, at the
 //! port [`diverge_sdk::container_proxy::inside::port()`] names, and
@@ -23,11 +26,16 @@
 //! the arguments it takes, which is the `schema` of the image's
 //! `.diverge/DIVERGE.md`.
 //!
+//! Beside the server runs one clock, which sends the notices: see
+//! [`notices`]. It keeps time whether or not anything calls the tool,
+//! so the image is an eager one.
+//!
 //! # Nothing of the proxy's before it is needed
 //!
 //! The proxy may not be up until a request comes. So nothing here
 //! touches it at registration: the database and the daemon are reached
-//! on first use.
+//! on first use, and the clock reaches neither before the tool is
+//! registered.
 
 mod arguments;
 mod caller;
@@ -36,9 +44,12 @@ mod daemon;
 mod decision;
 mod link;
 mod mcp;
+mod notices;
 mod page;
 mod puppet;
 mod puppets;
+mod queue;
+mod read;
 mod register;
 mod runs;
 mod say;
@@ -83,10 +94,12 @@ fn schema() {
     }
 }
 
-/// The server, for the container's life, bound on the loopback: the
-/// proxy is the only thing that dials it, and it is beside it.
+/// The server and the clock, for the container's life. The server is
+/// bound on the loopback: the proxy is the only thing that dials it,
+/// and it is beside it.
 async fn serve() {
     let state = Arc::new(State::default());
+    tokio::spawn(notices::run(state.clone()));
     // No MCP session ends for being idle, and none for being slow to
     // begin. rmcp's defaults end a session after five minutes in which
     // neither side sent anything, and one that is not initialized in

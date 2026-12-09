@@ -18,8 +18,7 @@
 //!    for it**: its hello states the open run, and it says when one
 //!    begins and when one ends. So this tool knows what kind of run it
 //!    is, a chat, a structured decision or a run of the puppet's own,
-//!    and a decision's questions. The messages that join a run are
-//!    not kept yet.
+//!    and a decision's questions.
 //! 4. **A command is answered once, or the stream ended.** Each is
 //!    sent with an id of its own and waits for the answer with that
 //!    id, so any number are in flight at once. A stream that ends
@@ -28,6 +27,12 @@
 //!    puppet has answered that it is dying, and ends its program when
 //!    its stream ends: see the protocol's rule 7. Every other stream
 //!    is the puppet's to end.
+//! 6. **What a puppet is handed is kept as it is heard**, in its
+//!    queue: see [`queue`](crate::queue). Each thing has its place in
+//!    its run, counted as the puppet says it, so a hello that states
+//!    the run again keeps nothing twice. Nothing more of the stream is
+//!    heard until it is kept, and what cannot be kept ends the stream:
+//!    the puppet opens another, and its hello states the run again.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +48,7 @@ use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::caller;
+use crate::queue::{self, Item};
 use crate::state::Shared;
 
 /// A puppet, as a stream is its: its template, by id, and its number
@@ -70,6 +76,32 @@ pub struct Running {
     pub request: Request,
     /// Whether the decision it was handed has been answered.
     pub answered: bool,
+    /// How many things the puppet was handed in it so far: the place
+    /// of the next. Rule 6.
+    pub taken: u64,
+}
+
+/// What was heard that the queues are to know: rule 6.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Heard {
+    /// The puppet is in the run `open` and no other, or in none.
+    Only {
+        /// The run it is in.
+        open: Option<String>,
+    },
+    /// What the puppet was handed in the run `run`, each by its place
+    /// in it.
+    Handed {
+        /// The run.
+        run: String,
+        /// Each thing, by its place.
+        items: Vec<(u64, Item)>,
+    },
+}
+
+/// `items`, each at its place, the first at `from`.
+fn placed(from: u64, items: impl IntoIterator<Item = Item>) -> Vec<(u64, Item)> {
+    (from..).zip(items).collect()
 }
 
 impl Running {
@@ -127,31 +159,54 @@ impl Link {
 
     /// One thing the puppet said: rule 3, and an answer handed to
     /// whoever waits for it. Text that is not the protocol's is not
-    /// heard.
-    pub(crate) fn heard(&self, text: &str) {
+    /// heard. The answer is what the queues are to know of it, in
+    /// order: rule 6.
+    pub(crate) fn heard(&self, text: &str) -> Vec<Heard> {
         let Ok(said) = serde_json::from_str::<Up>(text) else {
-            return;
+            return Vec::new();
         };
         let mut inner = self.inner();
         match said {
-            // A hello of the run already known leaves what is known of it.
+            // A hello of the run already known leaves what is known of
+            // it, and states everything the run was handed.
             Up::Hello { run, .. } => {
-                let answered = |id: &str| inner.run.as_ref().is_some_and(|running| running.id == id && running.answered);
-                inner.run = run.map(|open| Running { answered: answered(&open.id), id: open.id, request: open.request });
+                let mut heard = vec![Heard::Only { open: run.as_ref().map(|open| open.id.clone()) }];
+                let running = run.map(|open| {
+                    let items = placed(0, Item::handed(&open.request).into_iter().chain(open.enqueued.into_iter().map(Item::Chat)));
+                    let answered = inner.run.as_ref().is_some_and(|running| running.id == open.id && running.answered);
+                    heard.push(Heard::Handed { run: open.id.clone(), items: items.clone() });
+                    Running { answered, id: open.id, request: open.request, taken: items.len() as u64 }
+                });
+                inner.run = running;
+                heard
             }
-            Up::Run { id, request } => inner.run = Some(Running { id, request, answered: false }),
+            Up::Run { id, request } => {
+                let items = placed(0, Item::handed(&request));
+                inner.run = Some(Running { id: id.clone(), request, answered: false, taken: items.len() as u64 });
+                vec![Heard::Only { open: Some(id.clone()) }, Heard::Handed { run: id, items }]
+            }
+            Up::Enqueued { run, messages } => match inner.run.as_mut().filter(|running| running.id == run) {
+                Some(running) => {
+                    let items = placed(running.taken, messages.into_iter().map(Item::Chat));
+                    running.taken += items.len() as u64;
+                    vec![Heard::Handed { run, items }]
+                }
+                // Messages of a run the puppet is not in join none.
+                None => Vec::new(),
+            },
             Up::Ended { run, .. } => {
                 if inner.run.as_ref().is_some_and(|running| running.id == run) {
                     inner.run = None;
+                    return vec![Heard::Only { open: None }];
                 }
+                Vec::new()
             }
             Up::Answer { id, outcome } => {
                 if let Some(waiting) = inner.waiting.remove(&id) {
                     let _ = waiting.send(outcome);
                 }
+                Vec::new()
             }
-            // What a puppet is handed is not kept yet.
-            Up::Enqueued { .. } => {}
         }
     }
 
@@ -256,9 +311,30 @@ async fn open(State(state): State<Shared>, headers: HeaderMap, upgrade: WebSocke
     upgrade.on_upgrade(move |socket| serve(state, key, socket))
 }
 
+/// Keep what was heard of the puppet `key`: rule 6. Something new in
+/// its queue wakes the clock that tells the agent it is of.
+async fn keep(state: &Shared, key: &Key, heard: Vec<Heard>) -> Result<(), String> {
+    if heard.is_empty() {
+        return Ok(());
+    }
+    let pool = state.store.pool(&state.client).await?;
+    for heard in heard {
+        match heard {
+            Heard::Only { open } => queue::tidy(pool, key, open.as_deref()).await?,
+            Heard::Handed { run, items } => {
+                if queue::keep(pool, key, &run, &items).await? > 0 {
+                    state.wake.notify_one();
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One stream, from its opening to its end: what the puppet says is
 /// heard, and what is asked of it is sent. It ends when the puppet
-/// ends it, or when this tool does: rule 5.
+/// ends it, when this tool does, rule 5, or when what the puppet was
+/// handed cannot be kept, rule 6.
 async fn serve(state: Shared, key: Key, mut socket: WebSocket) {
     let (link, mut sent) = Link::new();
     state.links.attach(key.clone(), link.clone());
@@ -271,7 +347,12 @@ async fn serve(state: Shared, key: Key, mut socket: WebSocket) {
                 }
             }
             heard = socket.recv() => match heard {
-                Some(Ok(Message::Text(text))) => link.heard(text.as_str()),
+                Some(Ok(Message::Text(text))) => {
+                    // Rule 6.
+                    if keep(&state, &key, link.heard(text.as_str())).await.is_err() {
+                        break;
+                    }
+                }
                 Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                 // A ping is answered by the WebSocket itself.
                 Some(Ok(_)) => {}
@@ -316,6 +397,30 @@ mod tests {
             link.end();
             assert_eq!(link.command(|id| Down::Autonomous { id }).await, Err(ENDED.to_string()));
         });
+    }
+
+    #[test]
+    fn what_a_puppet_is_handed_has_its_place_in_its_run() {
+        let (link, _sent) = Link::new();
+        let message = |key: &str| json!({ "key": key, "content": [{ "type": "text", "text": key }] });
+        let item = |key: &str| serde_json::from_value::<Item>(json!({ "type": "chat", "key": key, "content": [{ "type": "text", "text": key }] })).expect("a message");
+        // A run begins on two messages: the puppet is in it and no other, and each has its place.
+        let heard = link.heard(&json!({ "type": "run", "id": "r", "request": { "type": "chat", "messages": [message("a"), message("b")] } }).to_string());
+        assert_eq!(heard, vec![Heard::Only { open: Some("r".to_string()) }, Heard::Handed { run: "r".to_string(), items: vec![(0, item("a")), (1, item("b"))] }]);
+        // What joins it is placed after them; what joins another run joins none.
+        assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "r", "messages": [message("c")] }).to_string()), vec![Heard::Handed { run: "r".to_string(), items: vec![(2, item("c"))] }]);
+        assert!(link.heard(&json!({ "type": "enqueued", "run": "other", "messages": [message("x")] }).to_string()).is_empty());
+        // A hello states the whole run again, at the same places, and the next to join is placed after it.
+        let heard = link.heard(&json!({ "type": "hello", "mode": "lazy", "run": { "id": "r", "request": { "type": "chat", "messages": [message("a"), message("b")] }, "enqueued": [message("c")] } }).to_string());
+        assert_eq!(heard, vec![Heard::Only { open: Some("r".to_string()) }, Heard::Handed { run: "r".to_string(), items: vec![(0, item("a")), (1, item("b")), (2, item("c"))] }]);
+        assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "r", "messages": [message("d")] }).to_string()), vec![Heard::Handed { run: "r".to_string(), items: vec![(3, item("d"))] }]);
+        // The run ends: the puppet is in none. An answer is nothing to keep.
+        assert_eq!(link.heard(&json!({ "type": "ended", "run": "r", "cause": "end" }).to_string()), vec![Heard::Only { open: None }]);
+        assert!(link.heard(&json!({ "type": "answer", "id": "0", "ok": null }).to_string()).is_empty());
+        // A run of the puppet's own is handed nothing, and what joins it is placed from 0.
+        let heard = link.heard(&json!({ "type": "run", "id": "o", "request": { "type": "autonomous" } }).to_string());
+        assert_eq!(heard, vec![Heard::Only { open: Some("o".to_string()) }, Heard::Handed { run: "o".to_string(), items: Vec::new() }]);
+        assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "o", "messages": [message("e")] }).to_string()), vec![Heard::Handed { run: "o".to_string(), items: vec![(0, item("e"))] }]);
     }
 
     #[test]

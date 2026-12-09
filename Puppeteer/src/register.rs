@@ -18,6 +18,18 @@ use crate::arguments::Arguments;
 /// The one registration.
 static REGISTERED: OnceLock<Request> = OnceLock::new();
 
+/// Told once, at the registration, for the one that waits for it.
+static READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Wait until the tool is registered: nothing of the proxy's is
+/// reached before. One waits, the clock: see
+/// [`notices`](crate::notices).
+pub async fn registered() {
+    if REGISTERED.get().is_none() {
+        READY.notified().await;
+    }
+}
+
 /// How much of the tool's own template id its tag carries.
 const TAGGED: usize = 16;
 
@@ -82,12 +94,16 @@ pub fn own() -> Result<Template, String> {
 ///    run: a puppet just made is one, and has no tag to be reached by
 ///    yet.
 /// 3. Over the agents that carry its tag: to read and delete them.
+/// 4. To send a message to the agents attached to it, which are the
+///    agents that declare it: an agent is told so that its puppets'
+///    queues hold something. See [`notices`](crate::notices).
 fn permissions(tag: String) -> Vec<Grant> {
     vec![
         Grant::AgentsTemplates(agents_templates::Permission::Make(vec![agents_templates::Make::Create])),
         Grant::Agents(agents::Permission::Make(vec![agents::Make::Create])),
         Grant::Agents(agents::Permission::Tags { actions: vec![Tagging::Tag], within: agents::Within::NeverActive, tags: permission::Within::Only(vec![tag.clone()]) }),
         Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Get, agents::Over::Delete], within: agents::Within::Only(Tags { all_tags: vec![tag], any_tags: Vec::new() }) }),
+        Grant::Agents(agents::Permission::Over { actions: vec![agents::Over::Message], within: agents::Within::Attached }),
     ]
 }
 
@@ -110,6 +126,7 @@ pub async fn register(Json(request): Json<Request>) -> Result<(StatusCode, Json<
     if REGISTERED.set(request).is_err() {
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "already registered, and it never changes" }))));
     }
+    READY.notify_one();
     // Rule 3.
     Ok((StatusCode::OK, Json(Response { dependencies: Vec::new(), permissions: permissions(tag) })))
 }
@@ -129,6 +146,7 @@ mod tests {
                 { "agents": ["create"] },
                 { "agents": { "actions": ["tag"], "within": "never_active", "tags": [tag] } },
                 { "agents": { "actions": ["get", "delete"], "within": { "all_tags": [tag] } } },
+                { "agents": { "actions": ["message"], "within": "attached" } },
             ])
         );
     }

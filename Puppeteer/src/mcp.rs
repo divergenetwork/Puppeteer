@@ -13,10 +13,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::state::Shared;
-use crate::{NAME, caller, commands, runs, say, tools};
+use crate::{NAME, caller, commands, notices, read, runs, say, tools};
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 18] = [
+pub const NAMES: [&str; 21] = [
     "create_puppet",
     "list_puppets",
     "get_puppet_arguments",
@@ -35,6 +35,9 @@ pub const NAMES: [&str; 18] = [
     "end_run",
     "start_autonomous_run",
     "kill_puppet",
+    "read_messages",
+    "mute",
+    "unmute",
 ];
 
 /// Every tool, as `tools/list` states them.
@@ -49,7 +52,7 @@ pub fn all() -> Vec<Tool> {
         ),
         tool::<tools::List>(
             "list_puppets",
-            "The puppets the calling agent made, and no other agent's, as `puppets`, by `template` and by `index` in each: each with `template` and `index`, which together name it; `mode`, `eager` or `lazy`; `memory` and `disk`, in bytes; `dependencies`, the tools it depends on beside this one, each a dependency template as it was given; and `created`. \
+            "The puppets the calling agent made, and no other agent's, as `puppets`, by `template` and by `index` in each: each with `template` and `index`, which together name it; `mode`, `eager` or `lazy`; `memory` and `disk`, in bytes; `dependencies`, the tools it depends on beside this one, each a dependency template as it was given; `created`; and `queued`, how many things it was handed are in its queue, for `read_messages` to read. \
              Each has also what the daemon says of it at this moment, where it said: `running`, whether its container is up, and `in_run`, whether it is in a run. A puppet is deleted only while `in_run` is false. Where the puppet itself says it is in a run, over its stream to this tool, `run` is the kind of run: `chat`, `structured_decisions` or `autonomous`. \
              `template` lists only the puppets of that template. `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again, with `template`, and `after` the last `index` answered. `before` asks for the page that ends just before one. `after` and `before` are taken only with `template`.",
         ),
@@ -125,6 +128,20 @@ pub fn all() -> Vec<Tool> {
              A puppet that is in a run is killed only with `notification`, any JSON, which it says in that run as a fatal notification, the run's last word, for whoever reads its log; one killed in a run without it is this tool's error, and the puppet lives. A puppet that is in no run is killed only without `notification`; one killed in no run with it is this tool's error, and the puppet lives. \
              A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run. Answers `killed`, true, once the puppet has said it is dying.",
         ),
+        tool::<read::Read>(
+            "read_messages",
+            "Read what a puppet the calling agent made was handed, from its queue. `template` and `index` name the puppet, as `list_puppets` gives them. Everything a puppet is handed is kept in its queue until it is read here: each message of a chat, each message that joins a run, and each structured decision. They are read first in, first out, each once: `count` is how many to read at most, 1 where absent. \
+             Answers `messages`, each as it was handed: a message as `type` `chat` with its `content`, and a decision as `type` `structured_decisions` with its `content` and `questions`; each with its `key`, the sender's handle on it; `received`, when it came; and `in_run`, whether the puppet is still in the run it came in. Where it is, the puppet says the thing back in that run as it is read, which is where its log has it and what its sender is answered with first; what the puppet is then had to say there answers it, a decision's with `send_structured_decision`. Where it is not, that run is over and nothing said now answers it. It answers also `remaining`, how many the queue holds after these. \
+             A queue is read whether or not the puppet is reached. The calling agent is told that a queue holds something by a message: `<Puppeteer>`, a line for each puppet as `Puppet {template}.{index} has {n} messages in its queue`, and `</Puppeteer>`; at most one every 60 seconds, and none while it is muted with `mute`.",
+        ),
+        tool::<notices::Mute>(
+            "mute",
+            "Hold back the messages this tool sends the calling agent to tell it that its puppets' queues hold something, for `seconds` from now: from 1 to 86400, which is 24 hours. Nothing is lost: the queues keep what comes and are read with `read_messages` all the same, and what came meanwhile is told in one message when the mute ends. Muting again during a mute takes its place: the mute then ends when the newer says, sooner or later than the older. Answers `muted`, true, and `until`, when the mute ends, in seconds since 1970.",
+        ),
+        tool::<notices::Unmute>(
+            "unmute",
+            "End the calling agent's mute now: what came into its puppets' queues meanwhile is told in one message, no sooner than 60 seconds after the last one. An agent that is not muted is left as it is. It takes no parameters. Answers `muted`, false.",
+        ),
     ]
 }
 
@@ -153,6 +170,9 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObje
             "end_run" => runs::end(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "start_autonomous_run" => runs::start_autonomous(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "kill_puppet" => runs::kill(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "read_messages" => read::read_messages(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "mute" => notices::mute(state, caller::agent(meta)?, parameters(arguments)?).await?,
+            "unmute" => notices::unmute(state, caller::agent(meta)?, parameters(arguments)?).await?,
             _ => return Err(format!("there is no tool named {name}")),
         })
     }

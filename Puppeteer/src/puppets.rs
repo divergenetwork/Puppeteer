@@ -120,6 +120,14 @@ fn read(row: &PgRow) -> Result<Puppet, sqlx::Error> {
     })
 }
 
+/// Forget the puppet made under `agent_name`: its queue, see
+/// [`queue`](crate::queue), and then the puppet.
+pub(crate) async fn forget(pool: &sqlx::PgPool, agent_name: &str) -> Result<(), String> {
+    sqlx::query("delete from requests r using puppets p where p.agent_name = $1 and r.template = p.template and r.index = p.index").bind(agent_name).execute(pool).await.map_err(failed)?;
+    sqlx::query("delete from puppets where agent_name = $1").bind(agent_name).execute(pool).await.map_err(failed)?;
+    Ok(())
+}
+
 impl Store {
     /// Keep a puppet of `owner` that is about to be made: rule 3.
     pub async fn begin(&self, client: &Client, owner: &Owner, puppet: &Puppet) -> Result<(), String> {
@@ -146,10 +154,9 @@ impl Store {
     }
 
     /// The puppet made under `agent_name` is gone from the daemon, or
-    /// was never made: forget it.
+    /// was never made: forget it, and its queue with it.
     pub async fn forget(&self, client: &Client, agent_name: &str) -> Result<(), String> {
-        sqlx::query("delete from puppets where agent_name = $1").bind(agent_name).execute(self.pool(client).await?).await.map_err(failed)?;
-        Ok(())
+        forget(self.pool(client).await?, agent_name).await
     }
 
     /// Every puppet of `owner` that is made, or only those of the

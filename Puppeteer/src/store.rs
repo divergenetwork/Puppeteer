@@ -4,7 +4,7 @@
 //! The tool is one container for every agent that declares its
 //! template, and runs for no one agent, so what it keeps is in
 //! `Template`: the database of that one tool. What is kept there is in
-//! [`puppets`](crate::puppets).
+//! [`puppets`](crate::puppets) and in [`queue`](crate::queue).
 
 use diverge_sdk::container_proxy::inside::{Client, Scope};
 use sqlx::PgPool;
@@ -13,7 +13,7 @@ use tokio::sync::OnceCell;
 
 /// Every statement that makes the tables, in order; each `if not
 /// exists`, so ensuring it again changes nothing.
-const STATEMENTS: [&str; 1] = [crate::puppets::STATEMENT];
+const STATEMENTS: [&str; 3] = [crate::puppets::STATEMENT, crate::queue::REQUESTS, crate::queue::OWNERS];
 
 /// How many connections the pool has at most.
 const CONNECTIONS: u32 = 8;

@@ -101,7 +101,7 @@ fn dependencies(asked: Vec<Value>) -> Result<Vec<Template>, String> {
 /// in, where it is in one. Of its arguments only `dependencies` is
 /// here, the tools it depends on beside this one, each as it was
 /// given: the whole is `get_puppet_arguments`'.
-fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>) -> Value {
+fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>, queued: u64) -> Value {
     let mut stated = json!({
         "template": puppet.template,
         "index": puppet.index,
@@ -110,6 +110,7 @@ fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>) -> V
         "disk": puppet::DISK.saturating_add(puppet.extra_disk),
         "dependencies": puppet.arguments.get("dependencies").cloned().unwrap_or_else(|| json!([])),
         "created": puppet.created,
+        "queued": queued,
     });
     if let Some(found) = found {
         stated["running"] = json!(found.running);
@@ -188,7 +189,8 @@ pub async fn create(state: &Shared, owner: Owner, parameters: Create) -> Result<
 /// `more_after`. Each has what is kept of it, with its dependencies and
 /// not the rest of its arguments, and
 /// `running` and `in_run`, what the daemon says of it at this moment,
-/// where it said.
+/// where it said, and `queued`, how many things it was handed are in
+/// its queue.
 ///
 /// `after` and `before` are indices, and an index is one template's:
 /// they are taken only with `template`.
@@ -204,6 +206,8 @@ pub async fn list(state: &Shared, owner: Owner, parameters: List) -> Result<Valu
         let index: u64 = cursor.parse().map_err(|_| "an index is a number".to_string())?;
         Ok((sorted.partition_point(|puppet| puppet.index < Some(index)), sorted.partition_point(|puppet| puppet.index <= Some(index))))
     })?;
+    // How many things each was handed are in its queue.
+    let queued = crate::queue::queued(state.store.pool(&state.client).await?, &owner).await?;
     let mut stating = Vec::with_capacity(page.len());
     for kept in &page {
         // What the daemon says is beside what is kept, and a puppet is
@@ -215,7 +219,8 @@ pub async fn list(state: &Shared, owner: Owner, parameters: List) -> Result<Valu
         // What kind of run it is in, the puppet itself says, over its
         // stream.
         let run = kept.index.and_then(|index| state.links.of(&(kept.template.clone(), index))).and_then(|link| link.running());
-        stating.push(stated(kept, found, run.as_ref().map(|running| running.kind())));
+        let queued = kept.index.and_then(|index| queued.get(&(kept.template.clone(), index))).copied().unwrap_or(0);
+        stating.push(stated(kept, found, run.as_ref().map(|running| running.kind()), queued));
     }
     Ok(page::answered("puppets", stating, more_before, more_after))
 }
@@ -298,8 +303,9 @@ mod tests {
     #[test]
     fn a_puppet_is_listed_with_its_dependencies_and_not_this_tool() {
         let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, arguments: json!({ "puppeteer": { "image": { "digest": "sha256:aa" } }, "dependencies": [{ "image": { "digest": "sha256:bb" } }] }), created: 7 };
-        assert_eq!(stated(&kept, None, None), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "dependencies": [{ "image": { "digest": "sha256:bb" } }], "created": 7 }));
-        let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: true }), Some("chat"));
+        assert_eq!(stated(&kept, None, None, 0), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "dependencies": [{ "image": { "digest": "sha256:bb" } }], "created": 7, "queued": 0 }));
+        let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: true }), Some("chat"), 3);
+        assert_eq!(told["queued"], 3);
         assert_eq!((told["running"].clone(), told["in_run"].clone(), told["run"].clone()), (json!(true), json!(true), json!("chat")));
     }
 }
