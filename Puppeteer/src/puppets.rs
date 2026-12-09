@@ -1,17 +1,22 @@
 //! The puppets this tool made, in its database.
 //!
 //! The daemon keeps the puppets themselves: each is an agent there.
-//! What is kept here is whose each one is:
+//! What is kept here is whose each one is, and which:
 //!
 //! 1. **A puppet is an agent's**: the one that made it, by its
 //!    template and its number, which the daemon states of every call
 //!    and no agent can forge. An agent lists and deletes its own, and
 //!    sees no other's.
-//! 2. **It has the name its agent gave it**, which is that agent's
-//!    alone: two agents may each have one named the same. The name is
-//!    taken until the puppet is deleted from the daemon, and not
-//!    before.
-//! 3. **A row is written before the daemon is asked for anything**,
+//! 2. **It is known by its mode and its index.** The index is this
+//!    tool's: each agent's eager puppets are numbered from 0 in the
+//!    order they were made, and its lazy ones are too. It is not the
+//!    number the daemon gives the puppet, which counts the agents of
+//!    one template: puppets made with different dependencies or
+//!    extras are of different templates, and each of those counts
+//!    from 0.
+//! 3. **An index is never used again.** One whose puppet is deleted
+//!    stays unused, so an index never comes to mean another puppet.
+//! 4. **A row is written before the daemon is asked for anything**,
 //!    and its `status` says how far that went: `creating`, and then
 //!    `created`. So a puppet half made when the container stopped is
 //!    still listed, and is deleted as any other is.
@@ -23,15 +28,24 @@ use sqlx::postgres::PgRow;
 
 use crate::store::{Store, failed};
 
-/// The table: rule 3. `template` and `index` are null until the
-/// daemon has made that much of the puppet. `dependencies` is the
-/// digests of the images the puppet depends on, beside this tool's,
-/// as a JSON array.
-pub const STATEMENT: &str = "create table if not exists puppets (
+/// The tables. `numbers` is the next index of each agent's puppets of
+/// each mode: rule 3. In `puppets`, `number` is the puppet's index;
+/// `template` and `index` are where the daemon has it, null until the
+/// daemon has made that much of it; and `dependencies` is the digests
+/// of the images it depends on, beside this tool's, as a JSON array.
+pub const STATEMENTS: [&str; 2] = [
+    "create table if not exists numbers (
         agent_template text not null,
         agent_index bigint not null,
-        name text not null,
         mode text not null,
+        next bigint not null,
+        primary key (agent_template, agent_index, mode)
+    )",
+    "create table if not exists puppets (
+        agent_template text not null,
+        agent_index bigint not null,
+        mode text not null,
+        number bigint not null,
         agent_name text not null,
         template text,
         index bigint,
@@ -40,8 +54,9 @@ pub const STATEMENT: &str = "create table if not exists puppets (
         dependencies text not null,
         status text not null,
         created timestamptz not null default now(),
-        primary key (agent_template, agent_index, name)
-    )";
+        primary key (agent_template, agent_index, mode, number)
+    )",
+];
 
 /// A puppet being made: the daemon has been asked, or is about to be.
 pub const CREATING: &str = "creating";
@@ -58,25 +73,27 @@ pub struct Owner {
     pub index: u64,
 }
 
-/// Which puppet: the one of that name, of that agent.
+/// Which puppet: the one of that mode and that index, of that agent.
 #[derive(Debug, Clone, Copy)]
 pub struct Which<'a> {
     /// Whose it is.
     pub owner: &'a Owner,
-    /// The name its agent gave it.
-    pub name: &'a str,
+    /// Eager or lazy.
+    pub mode: Mode,
+    /// Its index: rule 2.
+    pub number: u64,
 }
 
 /// One puppet, as it is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Puppet {
-    /// The name its agent gave it.
-    pub name: String,
     /// Eager or lazy.
     pub mode: Mode,
+    /// Its index: rule 2.
+    pub number: u64,
     /// The name it has on the daemon, which no other agent has.
     pub agent_name: String,
-    /// Its template, by id, once that is made.
+    /// Its template on the daemon, by id, once that is made.
     pub template: Option<String>,
     /// Its number among the agents of that template, once it is made.
     pub index: Option<u64>,
@@ -86,20 +103,21 @@ pub struct Puppet {
     pub extra_disk: u64,
     /// The digests of the images it depends on, beside this tool's.
     pub dependencies: Vec<String>,
-    /// How far it has come: rule 3.
+    /// How far it has come: rule 4.
     pub status: String,
     /// When it was made, in seconds since 1970.
     pub created: i64,
 }
 
 impl Puppet {
-    /// Its template and its number, where the daemon has made it.
+    /// Where the daemon has it: its template and its number there,
+    /// once it is made.
     pub fn placed(&self) -> Option<(&str, u64)> {
         Some((self.template.as_deref()?, self.index?))
     }
 }
 
-/// A mode, as the table keeps it.
+/// A mode, as the table keeps it and as an answer states it.
 pub fn word(mode: Mode) -> &'static str {
     match mode {
         Mode::Eager => "eager",
@@ -108,10 +126,10 @@ pub fn word(mode: Mode) -> &'static str {
 }
 
 /// The end of every change to one puppet: which one, by the first
-/// three parameters.
+/// four parameters.
 macro_rules! named {
     () => {
-        " where agent_template = $1 and agent_index = $2 and name = $3"
+        " where agent_template = $1 and agent_index = $2 and mode = $3 and number = $4"
     };
 }
 
@@ -129,8 +147,8 @@ fn signed(number: u64) -> i64 {
 /// A row, read.
 fn read(row: &PgRow) -> Result<Puppet, sqlx::Error> {
     Ok(Puppet {
-        name: row.try_get("name")?,
         mode: if row.try_get::<String, _>("mode")? == word(Mode::Eager) { Mode::Eager } else { Mode::Lazy },
+        number: unsigned(row.try_get("number")?),
         agent_name: row.try_get("agent_name")?,
         template: row.try_get("template")?,
         index: row.try_get::<Option<i64>, _>("index")?.map(unsigned),
@@ -143,32 +161,50 @@ fn read(row: &PgRow) -> Result<Puppet, sqlx::Error> {
 }
 
 impl Store {
-    /// Keep a puppet that is about to be made: rule 3. `false` where
-    /// its agent has one of that name already, and nothing is kept.
-    pub async fn begin(&self, client: &Client, which: Which<'_>, puppet: &Puppet) -> Result<bool, String> {
-        let kept = sqlx::query("insert into puppets (agent_template, agent_index, name, mode, agent_name, extra_memory, extra_disk, dependencies, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing")
-            .bind(&which.owner.template)
-            .bind(signed(which.owner.index))
-            .bind(which.name)
+    /// Keep a puppet of `owner` that is about to be made, and answer
+    /// the index it is given: rules 2 to 4. Its name on the daemon is
+    /// `agent_name` of that index. The index is taken and the puppet
+    /// kept together, or neither.
+    pub async fn begin(&self, client: &Client, owner: &Owner, puppet: &Puppet, agent_name: impl Fn(u64) -> String) -> Result<(u64, String), String> {
+        let mut together = self.pool(client).await?.begin().await.map_err(failed)?;
+        let taken: i64 = sqlx::query_scalar(
+            "insert into numbers (agent_template, agent_index, mode, next) values ($1, $2, $3, 1)
+            on conflict (agent_template, agent_index, mode) do update set next = numbers.next + 1
+            returning next - 1",
+        )
+        .bind(&owner.template)
+        .bind(signed(owner.index))
+        .bind(word(puppet.mode))
+        .fetch_one(&mut *together)
+        .await
+        .map_err(failed)?;
+        let number = unsigned(taken);
+        let named = agent_name(number);
+        sqlx::query("insert into puppets (agent_template, agent_index, mode, number, agent_name, extra_memory, extra_disk, dependencies, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
+            .bind(&owner.template)
+            .bind(signed(owner.index))
             .bind(word(puppet.mode))
-            .bind(&puppet.agent_name)
+            .bind(taken)
+            .bind(&named)
             .bind(signed(puppet.extra_memory))
             .bind(signed(puppet.extra_disk))
             .bind(serde_json::to_string(&puppet.dependencies).unwrap_or_else(|_| "[]".to_string()))
             .bind(CREATING)
-            .execute(self.pool(client).await?)
+            .execute(&mut *together)
             .await
             .map_err(failed)?;
-        Ok(kept.rows_affected() > 0)
+        together.commit().await.map_err(failed)?;
+        Ok((number, named))
     }
 
-    /// The puppet is made: its template, its number, and its creation
+    /// The puppet is made: where the daemon has it, and its creation
     /// done.
     pub async fn created(&self, client: &Client, which: Which<'_>, template: &str, index: u64) -> Result<(), String> {
-        sqlx::query(concat!("update puppets set template = $4, index = $5, status = $6", named!()))
+        sqlx::query(concat!("update puppets set template = $5, index = $6, status = $7", named!()))
             .bind(&which.owner.template)
             .bind(signed(which.owner.index))
-            .bind(which.name)
+            .bind(word(which.mode))
+            .bind(signed(which.number))
             .bind(template)
             .bind(signed(index))
             .bind(CREATED)
@@ -178,29 +214,29 @@ impl Store {
         Ok(())
     }
 
-    /// The puppet is gone from the daemon: forget it, and free its
-    /// name.
+    /// The puppet is gone from the daemon: forget it. Its index stays
+    /// unused: rule 3.
     pub async fn forget(&self, client: &Client, which: Which<'_>) -> Result<(), String> {
-        sqlx::query(concat!("delete from puppets", named!())).bind(&which.owner.template).bind(signed(which.owner.index)).bind(which.name).execute(self.pool(client).await?).await.map_err(failed)?;
+        sqlx::query(concat!("delete from puppets", named!())).bind(&which.owner.template).bind(signed(which.owner.index)).bind(word(which.mode)).bind(signed(which.number)).execute(self.pool(client).await?).await.map_err(failed)?;
         Ok(())
     }
 
-    /// Every puppet of `owner`, sorted by name: rule 1.
-    pub async fn of(&self, client: &Client, owner: &Owner) -> Result<Vec<Puppet>, String> {
-        let rows = sqlx::query("select name, mode, agent_name, template, index, extra_memory, extra_disk, dependencies, status, extract(epoch from created)::bigint as created from puppets where agent_template = $1 and agent_index = $2")
+    /// Every puppet of `owner`, or only those of `mode`: the eager
+    /// ones first, each mode's by index. Rule 1.
+    pub async fn of(&self, client: &Client, owner: &Owner, mode: Option<Mode>) -> Result<Vec<Puppet>, String> {
+        let rows = sqlx::query("select mode, number, agent_name, template, index, extra_memory, extra_disk, dependencies, status, extract(epoch from created)::bigint as created from puppets where agent_template = $1 and agent_index = $2 and ($3::text is null or mode = $3) order by mode, number")
             .bind(&owner.template)
             .bind(signed(owner.index))
+            .bind(mode.map(word))
             .fetch_all(self.pool(client).await?)
             .await
             .map_err(failed)?;
-        let mut puppets = rows.iter().map(read).collect::<Result<Vec<_>, _>>().map_err(failed)?;
-        puppets.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(puppets)
+        rows.iter().map(read).collect::<Result<Vec<_>, _>>().map_err(failed)
     }
 
-    /// The puppet `name` of `owner`, where it has one.
+    /// The puppet `which`, where its agent has it.
     pub async fn one(&self, client: &Client, which: Which<'_>) -> Result<Option<Puppet>, String> {
-        Ok(self.of(client, which.owner).await?.into_iter().find(|puppet| puppet.name == which.name))
+        Ok(self.of(client, which.owner, Some(which.mode)).await?.into_iter().find(|puppet| puppet.number == which.number))
     }
 }
 
@@ -209,7 +245,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_puppet_is_kept_by_its_agent_and_its_name() {
-        assert!(STATEMENT.contains("primary key (agent_template, agent_index, name)"));
+    fn a_puppet_is_kept_by_its_agent_its_mode_and_its_index() {
+        assert!(STATEMENTS[1].contains("primary key (agent_template, agent_index, mode, number)"));
+        // The eager ones sort first, as they are listed.
+        assert!(word(Mode::Eager) < word(Mode::Lazy));
     }
 }

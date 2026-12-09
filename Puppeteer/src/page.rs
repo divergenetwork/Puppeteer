@@ -29,6 +29,7 @@ pub type Placed = Result<(usize, usize), String>;
 /// Where `cursor` stands among `sorted`, by each item's `key`, which
 /// the list is sorted by. A cursor that is no item's key still stands
 /// between two.
+#[cfg(test)]
 pub fn by_key<T>(sorted: &[T], cursor: &str, key: impl Fn(&T) -> &str) -> Placed {
     Ok((sorted.partition_point(|item| key(item) < cursor), sorted.partition_point(|item| key(item) <= cursor)))
 }

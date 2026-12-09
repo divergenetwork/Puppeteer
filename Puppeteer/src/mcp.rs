@@ -24,19 +24,19 @@ pub fn all() -> Vec<Tool> {
         tool::<tools::Create>(
             "create_puppet",
             "Make a puppet for the agent that calls this: an agent with no model, which does nothing of its own and only what the agent that made it has it do, through this tool. To everything else on the daemon it is an agent like any other: it is served tools, sent messages and asked for decisions. \
-             `name` is the calling agent's own name for it, 1 to 64 letters, digits, `-`, `_` and `.`. `mode` is required, and is how it is kept running: `eager`, always, so that it is reached at any time and may begin a run of its own; or `lazy`, only while something holds it, as when it is sent a message, so that it is reached only during a run. \
+             A puppet has no name: it is known by its `mode` and the `index` this answers. `mode` is required, and is how it is kept running: `eager`, always, so that it is reached at any time and may begin a run of its own; or `lazy`, only while something holds it, as when it is sent a message, so that it is reached only during a run. \
              `dependencies` is the tools it depends on, each a dependency template; the daemon deploys them for it and serves them to it. Two puppets made with the same mode, dependencies and extras are agents of one template, and share any tool among them that is shared by template. A puppet has 128 MiB of memory and 256 MiB of disk: `extra_memory` and `extra_disk` are bytes beyond those, 0 where absent. None of these can be changed afterwards. \
-             Answers `name`, `mode`; `template` and `index`, which name the puppet on the daemon; and `memory` and `disk`, what it has in all, in bytes.",
+             Answers `mode` and `index`, which together name the puppet to every tool here: the index counts the calling agent's puppets of that mode from 0, and is never used again; `agent`, the puppet's `template` and `index` on the daemon, which is another number; and `memory` and `disk`, what it has in all, in bytes.",
         ),
         tool::<tools::List>(
             "list_puppets",
-            "The puppets the calling agent made, and no other agent's, as `puppets`, sorted by `name`: each with `name`; `mode`, `eager` or `lazy`; `template` and `index`, which name it on the daemon; `memory` and `disk`, in bytes; `dependencies`, the digests of the images it depends on; `created`; and `status`, `created`, or `creating` for one that was not made whole. \
+            "The puppets the calling agent made, and no other agent's, as `puppets`, the eager ones first and each mode's by `index`: each with `mode`, `eager` or `lazy`, and `index`, which together name it; `agent`, its `template` and `index` on the daemon, or null where it was not made whole; `memory` and `disk`, in bytes; `dependencies`, the digests of the images it depends on; `created`; and `status`, `created`, or `creating` for one that was not made whole. \
              Each has also what the daemon says of it at this moment, where it said: `running`, whether its container is up, and `in_run`, whether it is in a run. A puppet is deleted only while `in_run` is false. \
-             `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again with `after` the last `name` answered. `before` asks for the page that ends just before one.",
+             `mode` lists only the puppets of that mode. `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again, with `mode`, and `after` the last `index` answered. `before` asks for the page that ends just before one. `after` and `before` are taken only with `mode`.",
         ),
         tool::<tools::Delete>(
             "delete_puppet",
-            "Delete a puppet the calling agent made, by its `name` as `list_puppets` gives it: its container is stopped, an eager one's as a lazy one's, and it is gone from the daemon, with any tool that was its alone. It cannot be undone, and its name is free again. \
+            "Delete a puppet the calling agent made, by its `mode` and `index` as `list_puppets` gives them: its container is stopped, an eager one's as a lazy one's, and it is gone from the daemon, with any tool that was its alone. It cannot be undone, and its index is not used again. \
              A puppet is deleted only while it is in no run: one that is in a run is this tool's error, and nothing is done. Answers `deleted`, true.",
         ),
     ]
