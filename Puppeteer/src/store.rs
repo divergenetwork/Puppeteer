@@ -1,7 +1,7 @@
 //! The tool's database: the pool, and the table made.
 //!
 //! The proxy beside the program serves it Postgres in three scopes.
-//! The tool is one container for every agent that declares its
+//! The tool is one container for every agent that has its
 //! template, and runs for no one agent, so what it keeps is in
 //! `Template`: the database of that one tool. What is kept there is in
 //! [`puppets`](crate::puppets) and in [`queue`](crate::queue).

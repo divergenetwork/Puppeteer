@@ -10,8 +10,10 @@
 //!    [`EAGER`] and [`LAZY`]. A release of a puppet this tool is to
 //!    make is a new digest here, and a release of this tool.
 //! 2. **A puppet is made with this tool's own template**, as its
-//!    `puppeteer` argument, and with the tools it is to depend on
-//!    beside: it declares them all, and connects to this very tool.
+//!    `puppeteer` argument, and with nothing else: it declares this
+//!    very tool, and connects to it. Every other tool it has is one
+//!    this tool puts on its record, and takes off it: see [`give`] and
+//!    [`take`].
 //! 3. **A puppet has no volume and no mount.**
 //! 4. **Every puppet this tool makes carries its tag**, and the daemon
 //!    lets this tool act on what carries it and on nothing else: see
@@ -21,8 +23,9 @@ use diverge_sdk::daemon::create::Inner;
 use diverge_sdk::daemon::endpoints::agents;
 use diverge_sdk::daemon::endpoints::agents::create::client::request::{Image, Reference};
 use diverge_sdk::daemon::endpoints::agents::templates::{AgentType, Template};
+use diverge_sdk::daemon::patch::Operation;
 use diverge_sdk::daemon::reference;
-use diverge_sdk::shared::containers::dependencies::Template as Dependency;
+use diverge_sdk::shared::containers::dependencies::Template as Tool;
 use puppeteer_agent_library::{Arguments, Mode};
 
 use crate::state::Shared;
@@ -80,16 +83,15 @@ pub fn released(mode: Mode) -> bool {
 
 /// The template of a puppet of `mode`, with `extra_memory` and
 /// `extra_disk` bytes beyond its image's own, made by the tool whose
-/// dependency template is `puppeteer`, and depending on
-/// `dependencies` beside it: rules 2 and 3.
-pub fn template(mode: Mode, extra_memory: u64, extra_disk: u64, puppeteer: Dependency, dependencies: Vec<Dependency>) -> Template {
+/// template is `puppeteer`: rules 2 and 3.
+pub fn template(mode: Mode, extra_memory: u64, extra_disk: u64, puppeteer: Tool) -> Template {
     Template {
         r#type: AgentType::default(),
         image: Image { digest: digest(mode).to_string(), references: vec![Reference { registry: REGISTRY.to_string(), name: repository(mode).to_string() }] },
         extra_memory,
         extra_disk,
         // The puppet's own type, so that what is written is what it reads.
-        arguments: serde_json::to_value(Arguments { puppeteer, dependencies }).unwrap_or_default(),
+        arguments: serde_json::to_value(Arguments { puppeteer }).unwrap_or_default(),
         provider: None,
         fuse_file_mounts: Vec::new(),
         fuse_directory_mounts: Vec::new(),
@@ -166,7 +168,7 @@ pub async fn make(state: &Shared, template: &str, agent_name: &str, tag: &str) -
 }
 
 /// What the daemon says of a puppet now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     /// Its number among the agents of its template.
     pub index: u64,
@@ -174,6 +176,9 @@ pub struct Found {
     pub running: bool,
     /// Whether it is in a run.
     pub in_run: bool,
+    /// The tools its record lists, each by its template's id, in
+    /// order.
+    pub tools: Vec<String>,
 }
 
 /// The puppet `agent`, as the daemon has it now, or `None` where it
@@ -184,11 +189,91 @@ pub async fn get(state: &Shared, agent: reference::Agent) -> Result<Option<Found
     use agents::get::server::response::Frame as Answer;
     let request = &Request { agent, relay: None };
     match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
-        Answer::Found(found) => Ok(Some(Found { index: found.index, running: found.deployed, in_run: found.active })),
+        Answer::Found(found) => Ok(Some(Found { index: found.index, running: found.deployed, in_run: found.active, tools: found.tools.keys().cloned().collect() })),
         Answer::NotFound => Ok(None),
         Answer::Forbidden => Err("the daemon does not let this tool read the puppet".to_string()),
         Answer::Error(error) => Err(format!("the puppet could not be read: {}", error.0)),
     }
+}
+
+/// Whether `id` reads as a tool template's id: 64 lowercase hex
+/// digits. It is what a path in an agent's `tools` is made of, so
+/// nothing else is ever put in one.
+pub fn is_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// What giving a puppet a tool, or taking one, came to, where it was
+/// not done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The puppet has a call or a read into that tool unanswered: the
+    /// daemon takes no tool from an agent in the middle of one.
+    Active,
+    /// The daemon does not let this tool do it: the tool template is
+    /// not one its arguments allow.
+    Forbidden,
+    /// The daemon has no tool template of that id.
+    NoTemplate,
+    /// The daemon has no such puppet.
+    NoPuppet,
+    /// Anything else, in the daemon's words.
+    Failed(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Active => f.write_str("the puppet has a call or a read into that tool unanswered: it is taken once that is answered"),
+            Refused::Forbidden => f.write_str("this Puppeteer tool is not allowed that tool template: its own `tools` argument says which it may give its puppets"),
+            Refused::NoTemplate => f.write_str("the daemon has no tool template of that id: a tool template is made before it is given"),
+            Refused::NoPuppet => f.write_str("the daemon has no such puppet any more"),
+            Refused::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// One change to the tools the puppet `agent`'s record lists, of the
+/// tool template `id`, which reads as one: see [`is_id`]. The daemon
+/// judges it by this tool's leave to give and take tools, and by
+/// nothing else, so a puppet is changed in or out of a run alike.
+async fn listed(state: &Shared, agent: reference::Agent, id: &str, operation: Operation) -> Result<(), Refused> {
+    use agents::edit::client::execute::execute;
+    use agents::edit::client::request::Frame as Request;
+    use agents::edit::server::response::{Frame as Answer, ToolRefusal};
+    let request = &Request { agent, patch: vec![operation], relay: None };
+    match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(Refused::Failed)? {
+        Answer::Edited => Ok(()),
+        Answer::PartlyEdited { failed } => Err(match failed.into_iter().find(|failure| failure.template == id).map(|failure| failure.reason) {
+            Some(ToolRefusal::Active) => Refused::Active,
+            Some(ToolRefusal::Forbidden) => Refused::Forbidden,
+            Some(ToolRefusal::NotFound) => Refused::NoTemplate,
+            Some(ToolRefusal::Error(error)) => Refused::Failed(error.0.to_string()),
+            None => Refused::Failed("the daemon did not say what came of it".to_string()),
+        }),
+        Answer::NotFound => Err(Refused::NoPuppet),
+        Answer::Forbidden => Err(Refused::Forbidden),
+        Answer::Active => Err(Refused::Active),
+        Answer::InUse => Err(Refused::Failed("the daemon says a name is taken, and no name was given".to_string())),
+        Answer::Error(error) => Err(Refused::Failed(error.0.to_string())),
+    }
+}
+
+/// The path of the tool template `id` among an agent's `tools`.
+fn path(id: &str) -> String {
+    format!("/tools/{id}")
+}
+
+/// Give the puppet `agent` the tool of the template `id`: its record
+/// lists it from now on. One it lists already is left as it is.
+pub async fn give(state: &Shared, agent: reference::Agent, id: &str) -> Result<(), Refused> {
+    listed(state, agent, id, Operation::Add { path: path(id), value: serde_json::json!({}) }).await
+}
+
+/// Take the tool of the template `id` from the puppet `agent`: its
+/// record lists it no more.
+pub async fn take(state: &Shared, agent: reference::Agent, id: &str) -> Result<(), Refused> {
+    listed(state, agent, id, Operation::Remove { path: path(id) }).await
 }
 
 /// What a delete came to.
@@ -223,8 +308,8 @@ mod tests {
 
     use super::*;
 
-    /// A dependency template of the image `digest`.
-    fn dependency(digest: &str) -> Dependency {
+    /// A tool template of the image `digest`.
+    fn tool(digest: &str) -> Tool {
         serde_json::from_value(json!({ "image": { "digest": digest }, "extra_memory": 0, "extra_disk": 0, "arguments": {} })).expect("a template")
     }
 
@@ -238,13 +323,13 @@ mod tests {
     }
 
     #[test]
-    fn a_puppet_is_made_with_this_tool_and_what_it_depends_on() {
-        let template = serde_json::to_value(template(Mode::Lazy, 0, 1024, dependency("sha256:aa"), vec![dependency("sha256:bb")])).expect("JSON");
+    fn a_puppet_is_made_with_this_tool_and_nothing_else() {
+        let template = serde_json::to_value(template(Mode::Lazy, 0, 1024, tool("sha256:aa"))).expect("JSON");
         assert_eq!(template["type"], "agent");
         assert_eq!(template["image"], json!({ "digest": LAZY, "references": [{ "registry": REGISTRY, "name": "diverge/puppeteer-agent-lazy" }] }));
         assert_eq!((template["extra_memory"].clone(), template["extra_disk"].clone()), (json!(0), json!(1024)));
         assert_eq!(template["arguments"]["puppeteer"]["image"]["digest"], "sha256:aa");
-        assert_eq!(template["arguments"]["dependencies"][0]["image"]["digest"], "sha256:bb");
+        assert_eq!(template["arguments"].as_object().map(|arguments| arguments.len()), Some(1));
         // What is written is what a puppet reads.
         assert!(serde_json::from_value::<Arguments>(template["arguments"].clone()).is_ok());
     }
@@ -256,6 +341,16 @@ mod tests {
             assert!(document.contains(&format!("\"memory\": {MEMORY},\n")), "a puppet's document states another memory");
             assert!(document.contains(&format!("\"disk\": {DISK},\n")), "a puppet's document states another disk");
         }
+    }
+
+    #[test]
+    fn a_tool_is_given_by_its_templates_id_and_nothing_else_is_a_path() {
+        assert!(is_id(&"0f".repeat(32)));
+        for no in ["", "abc", &"0F".repeat(32), &"0g".repeat(32), &format!("{}/name", "0f".repeat(30)), &"0f".repeat(33)] {
+            assert!(!is_id(no), "{no}");
+        }
+        assert_eq!(path(&"0f".repeat(32)), format!("/tools/{}", "0f".repeat(32)));
+        assert!(Refused::Forbidden.to_string().contains("`tools` argument"));
     }
 
     #[test]

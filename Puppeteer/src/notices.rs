@@ -37,7 +37,7 @@
 //!    to come is told as rule 2 says.
 //! 6. **The clock runs while the tool does, and no longer.** The
 //!    tool's image is a lazy one, stopped while nothing holds it: it
-//!    is held while an agent that declares it is in a run, a puppet
+//!    is held while an agent that has it is in a run, a puppet
 //!    among them, and while a puppet's stream is open. Nothing of the
 //!    clock is kept in memory alone: what each agent was told, when,
 //!    and until when it is muted are in the database, and the clock

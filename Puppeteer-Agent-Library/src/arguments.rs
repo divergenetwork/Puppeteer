@@ -12,20 +12,13 @@ use serde::{Deserialize, Serialize};
 //
 // The doc comments here are the schema's descriptions.
 
-/// The arguments a puppet is made with. The Puppeteer tool writes
-/// them when it makes the puppet.
+/// The Puppeteer tool the puppet belongs to. That tool writes this
+/// when it makes the puppet: nobody else has a reason to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Arguments {
-    /// The Puppeteer tool this puppet belongs to, as a dependency
-    /// template: its image, what it gets and what it is made with.
-    /// The puppet declares it as a dependency, connects to its API,
-    /// and does what it is told there and nothing else.
+    /// The Puppeteer tool this puppet belongs to, as a tool template:
+    /// its image, what it gets and what it is made with. The puppet
+    /// does what that tool tells it, and nothing else.
     pub puppeteer: Template,
-    /// The other tools the puppet depends on: each a tool image, with
-    /// what a tool of it gets and is made with. The daemon deploys
-    /// them for the puppet when it starts, and serves them to it
-    /// beside the tools attached to it. Absent, none.
-    #[serde(default)]
-    pub dependencies: Vec<Template>,
 }

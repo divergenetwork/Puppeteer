@@ -1,7 +1,7 @@
 //! The MCP commands, made as the puppet.
 //!
 //! The proxy beside the program is one MCP server that serves the
-//! puppet every tool it has: the ones attached to it and the ones it
+//! puppet every tool it has: the ones its record lists and the one it
 //! depends on, the Puppeteer tool among them. A command's `params`
 //! are passed to it as they came, and what it answers is passed back
 //! as it came. A tool that refuses or fails answers so in its result;

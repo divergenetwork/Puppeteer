@@ -1,5 +1,6 @@
-//! `create_puppet`, `list_puppets`, `get_puppet_arguments` and
-//! `delete_puppet`: a puppet of the calling agent's own.
+//! `create_puppet`, `list_puppets`, `get_puppet_arguments`,
+//! `add_tool`, `remove_tool` and `delete_puppet`: a puppet of the
+//! calling agent's own.
 //!
 //! The rules:
 //!
@@ -10,8 +11,13 @@
 //!    it or reached by it: see [`puppets`](crate::puppets).
 //! 3. **A puppet is known as the daemon knows it**: by its `template`,
 //!    an id, and its `index` among the agents of that template. Two
-//!    puppets made with the same mode, dependencies and extras are of
-//!    one template.
+//!    puppets made with the same mode and extras are of one template,
+//!    whatever tools each has.
+//! 5. **A puppet's tools are on its record**, each by its tool
+//!    template's id, and are this tool's to put there and take away:
+//!    at the puppet's making, and at any time after, in a run or out
+//!    of one. Which tool templates it may give is its own arguments'
+//!    to say, and the daemon holds it to that.
 //! 4. **A puppet is deleted only while it is in no run.** The daemon
 //!    deletes no agent that is in one, and this tool ends none to
 //!    delete it. An eager puppet is deleted as a lazy one is: the
@@ -19,7 +25,6 @@
 
 use std::hash::{BuildHasher as _, Hasher as _};
 
-use diverge_sdk::shared::containers::dependencies::Template;
 use puppeteer_agent_library::Mode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,11 +41,11 @@ pub struct Create {
     /// How the puppet is kept running: `eager`, always, or `lazy`,
     /// only while something holds it.
     pub mode: Mode,
-    /// The tools the puppet depends on, beside this one: each a
-    /// dependency template, `{"image":{"digest":"sha256:…","references":[{"registry":"…","name":"…"}]},"extra_memory":0,"extra_disk":0,"arguments":{…}}`.
+    /// The tools the puppet is given, beside this one: each a tool
+    /// template that exists on the daemon, by its id, 64 hex digits.
     /// Absent, none.
     #[serde(default)]
-    pub dependencies: Vec<Value>,
+    pub tools: Vec<String>,
     /// Memory beyond the puppet's own 128 MiB, in bytes. Absent, 0.
     #[serde(default)]
     pub extra_memory: Option<u64>,
@@ -70,6 +75,20 @@ pub struct List {
     pub count: Option<u64>,
 }
 
+/// One puppet and one tool template: the parameters of `add_tool` and
+/// of `remove_tool`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Tooling {
+    /// The puppet's template, by its id, as `create_puppet` answered
+    /// it and `list_puppets` gives it.
+    pub template: String,
+    /// The puppet's number among the agents of that template.
+    pub index: u64,
+    /// The tool template, by its id, 64 hex digits.
+    pub tool: String,
+}
+
 /// One puppet, named: the parameters of `get_puppet_arguments` and of
 /// `delete_puppet`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -90,17 +109,31 @@ fn agent_name(mode: Mode) -> String {
     format!("puppet-{}-{:08x}{:08x}", word(mode), chance(), chance())
 }
 
-/// The dependencies asked for, read: each is a dependency template,
+/// A tool template's id, read: trimmed, and one that reads as an id,
+/// or refused as what `what` names.
+fn id(what: &str, asked: &str) -> Result<String, String> {
+    let id = asked.trim();
+    if puppet::is_id(id) { Ok(id.to_string()) } else { Err(format!("{what} is not a tool template's id: an id is 64 hex digits, lowercase, as the daemon gives one when a tool template is made")) }
+}
+
+/// The tools asked for, read: each a tool template's id, none twice,
 /// or the whole is refused, with which one is not.
-fn dependencies(asked: Vec<Value>) -> Result<Vec<Template>, String> {
-    asked.into_iter().enumerate().map(|(place, dependency)| serde_json::from_value(dependency).map_err(|error| format!("`dependencies[{place}]` is not a dependency template: {error}"))).collect()
+fn tools(asked: Vec<String>) -> Result<Vec<String>, String> {
+    let mut read: Vec<String> = Vec::with_capacity(asked.len());
+    for (place, tool) in asked.iter().enumerate() {
+        let tool = id(&format!("`tools[{place}]`"), tool)?;
+        if read.contains(&tool) {
+            return Err(format!("`tools[{place}]` is listed twice: a puppet has a tool once"));
+        }
+        read.push(tool);
+    }
+    Ok(read)
 }
 
 /// A puppet, as `list_puppets` states it, with what the daemon says
-/// of it now where it said, and the kind of run the puppet says it is
-/// in, where it is in one. Of its arguments only `dependencies` is
-/// here, the tools it depends on beside this one, each as it was
-/// given: the whole is `get_puppet_arguments`'.
+/// of it now where it said: whether it is running and in a run, and
+/// `tools`, the tool templates its record lists, by id. And the kind
+/// of run the puppet says it is in, where it is in one.
 fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>, queued: u64) -> Value {
     let mut stated = json!({
         "template": puppet.template,
@@ -108,13 +141,13 @@ fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>, queu
         "mode": word(puppet.mode),
         "memory": puppet::MEMORY.saturating_add(puppet.extra_memory),
         "disk": puppet::DISK.saturating_add(puppet.extra_disk),
-        "dependencies": puppet.arguments.get("dependencies").cloned().unwrap_or_else(|| json!([])),
         "created": puppet.created,
         "queued": queued,
     });
     if let Some(found) = found {
         stated["running"] = json!(found.running);
         stated["in_run"] = json!(found.in_run);
+        stated["tools"] = json!(found.tools);
     }
     if let Some(kind) = run {
         stated["run"] = json!(kind);
@@ -140,41 +173,54 @@ async fn sweep(state: &Shared) {
 /// The rules:
 ///
 /// 1. The template is the puppet's image, of the mode asked for, with
-///    the memory and the disk asked for beyond its own, this tool as
-///    the one it belongs to, and the tools it depends on beside. One
-///    the same is used again, and one that was deleted is made again.
+///    the memory and the disk asked for beyond its own, and this tool
+///    as the one it belongs to. One the same is used again, and one
+///    that was deleted is made again.
 /// 2. The puppet is kept before the daemon is asked to make it, so
 ///    that one half made is not lost: see
 ///    [`puppets`](crate::puppets).
 /// 3. It is made from the template, and tagged as this tool's.
-/// 4. A failure at any step is this tool's error, and no puppet is
+/// 4. It is given each tool asked for, in order. One that cannot be
+///    given ends the making there.
+/// 5. A failure at any step is this tool's error, and no puppet is
 ///    made: what was made of one is deleted, now or when it can be.
-/// 5. The answer is `template` and `index`, which name the puppet;
-///    `mode`; and `memory` and `disk`, what it has in all, in bytes.
+/// 6. The answer is `template` and `index`, which name the puppet;
+///    `mode`; `memory` and `disk`, what it has in all, in bytes; and
+///    `tools`, the tool templates it was given.
 pub async fn create(state: &Shared, owner: Owner, parameters: Create) -> Result<Value, String> {
     let mode = parameters.mode;
     if !puppet::released(mode) {
         return Err(format!("this Puppeteer tool was built before the {} puppet's image was released, and has no image to make one of: a later release of it does", word(mode)));
     }
     let (own, tag) = (register::own()?, register::tag()?);
-    let depended = dependencies(parameters.dependencies)?;
+    let given = tools(parameters.tools)?;
     let (extra_memory, extra_disk) = (parameters.extra_memory.unwrap_or(0), parameters.extra_disk.unwrap_or(0));
     sweep(state).await;
     // Rule 1.
-    let made = puppet::template(mode, extra_memory, extra_disk, own, depended);
+    let made = puppet::template(mode, extra_memory, extra_disk, own);
     let arguments = made.arguments.clone();
     let template = puppet::make_template(state, made).await.map_err(|why| format!("no puppet was made: {why}"))?;
     // Rule 2.
     let kept = Puppet { agent_name: agent_name(mode), mode, template: template.clone(), index: None, extra_memory, extra_disk, arguments, created: 0 };
     state.store.begin(&state.client, &owner, &kept).await?;
     // Rule 3.
-    match puppet::make(state, &template, &kept.agent_name, &tag).await {
+    let mut outcome = puppet::make(state, &template, &kept.agent_name, &tag).await;
+    // Rule 4.
+    if let Ok(index) = outcome {
+        for tool in &given {
+            if let Err(refused) = puppet::give(state, puppet::named(&kept.agent_name, Some((&template, index))), tool).await {
+                outcome = Err(puppet::Unmade { left: true, why: format!("it could not be given the tool {tool}: {refused}") });
+                break;
+            }
+        }
+    }
+    match outcome {
         Ok(index) => {
             state.store.created(&state.client, &kept.agent_name, index).await?;
-            // Rule 5.
-            Ok(json!({ "template": template, "index": index, "mode": word(mode), "memory": puppet::MEMORY.saturating_add(extra_memory), "disk": puppet::DISK.saturating_add(extra_disk) }))
+            // Rule 6.
+            Ok(json!({ "template": template, "index": index, "mode": word(mode), "memory": puppet::MEMORY.saturating_add(extra_memory), "disk": puppet::DISK.saturating_add(extra_disk), "tools": given }))
         }
-        // Rule 4.
+        // Rule 5.
         Err(unmade) => {
             if !unmade.left || matches!(puppet::delete(state, puppet::named(&kept.agent_name, None)).await, Ok(puppet::Deleted::Gone)) {
                 let _ = state.store.forget(&state.client, &kept.agent_name).await;
@@ -186,11 +232,10 @@ pub async fn create(state: &Shared, owner: Owner, parameters: Create) -> Result<
 
 /// `list_puppets`: the puppets the calling agent made, as `puppets`,
 /// by `template` and by `index` in each, with `more_before` and
-/// `more_after`. Each has what is kept of it, with its dependencies and
-/// not the rest of its arguments, and
-/// `running` and `in_run`, what the daemon says of it at this moment,
-/// where it said, and `queued`, how many things it was handed are in
-/// its queue.
+/// `more_after`. Each has what is kept of it, and `running`, `in_run`
+/// and `tools`, what the daemon says of it at this moment, where it
+/// said, and `queued`, how many things it was handed are in its
+/// queue.
 ///
 /// `after` and `before` are indices, and an index is one template's:
 /// they are taken only with `template`.
@@ -233,11 +278,38 @@ async fn kept(state: &Shared, owner: &Owner, one: &One) -> Result<Puppet, String
 
 /// `get_puppet_arguments`: the arguments the calling agent's puppet
 /// was made with, as `arguments`: `puppeteer`, this tool as the
-/// puppet declares it, and `dependencies`, the tools it depends on
-/// beside. They are its template's, so every puppet of one template
-/// has the same.
+/// puppet declares it. They are its template's, so every puppet of
+/// one template has the same.
 pub async fn arguments(state: &Shared, owner: Owner, parameters: One) -> Result<Value, String> {
     Ok(json!({ "arguments": kept(state, &owner, &parameters).await?.arguments }))
+}
+
+/// The calling agent's puppet and the tool template a [`Tooling`]
+/// names, as the daemon is asked about them.
+async fn tooling(state: &Shared, owner: &Owner, parameters: &Tooling) -> Result<(diverge_sdk::daemon::reference::Agent, String), String> {
+    let tool = id("`tool`", &parameters.tool)?;
+    let kept = kept(state, owner, &One { template: parameters.template.clone(), index: parameters.index }).await?;
+    Ok((puppet::named(&kept.agent_name, Some((&kept.template, parameters.index))), tool))
+}
+
+/// `add_tool`: the calling agent's puppet is given the tool of a tool
+/// template, by its id. Its record lists the tool from then on, and
+/// where the puppet is running it is served the tool at once. One it
+/// has already is left as it is. The answer is `added`, true.
+pub async fn add_tool(state: &Shared, owner: Owner, parameters: Tooling) -> Result<Value, String> {
+    let (agent, tool) = tooling(state, &owner, &parameters).await?;
+    puppet::give(state, agent, &tool).await.map_err(|refused| format!("the puppet was not given the tool {tool}: {refused}"))?;
+    Ok(json!({ "added": true }))
+}
+
+/// `remove_tool`: the tool of a tool template is taken from the
+/// calling agent's puppet, by its id. Its record lists the tool no
+/// more, and where the puppet is running it is served it no more. The
+/// answer is `removed`, true.
+pub async fn remove_tool(state: &Shared, owner: Owner, parameters: Tooling) -> Result<Value, String> {
+    let (agent, tool) = tooling(state, &owner, &parameters).await?;
+    puppet::take(state, agent, &tool).await.map_err(|refused| format!("the tool {tool} was not taken from the puppet: {refused}"))?;
+    Ok(json!({ "removed": true }))
 }
 
 /// `delete_puppet`: the calling agent's puppet, deleted from the
@@ -270,8 +342,10 @@ mod tests {
     #[test]
     fn the_parameters_are_read() {
         let create: Create = serde_json::from_value(json!({ "mode": "lazy" })).expect("a mode");
-        assert_eq!((create.mode, create.dependencies.len(), create.extra_memory, create.extra_disk), (Mode::Lazy, 0, None, None));
-        assert!(serde_json::from_value::<Create>(json!({ "mode": "eager", "dependencies": [{}], "extra_memory": 1024, "extra_disk": 0 })).is_ok());
+        assert_eq!((create.mode, create.tools.len(), create.extra_memory, create.extra_disk), (Mode::Lazy, 0, None, None));
+        assert!(serde_json::from_value::<Create>(json!({ "mode": "eager", "tools": ["ab".repeat(32)], "extra_memory": 1024, "extra_disk": 0 })).is_ok());
+        // A puppet is given tools by their templates' ids, and takes no dependencies.
+        assert!(serde_json::from_value::<Create>(json!({ "mode": "lazy", "dependencies": [] })).is_err());
         // The mode is stated, and is one of the two.
         assert!(serde_json::from_value::<Create>(json!({})).is_err());
         assert!(serde_json::from_value::<Create>(json!({ "mode": "keen" })).is_err());
@@ -284,6 +358,9 @@ mod tests {
         assert!(serde_json::from_value::<One>(json!({ "template": "ab", "index": 0 })).is_ok());
         assert!(serde_json::from_value::<One>(json!({ "index": 0 })).is_err());
         assert!(serde_json::from_value::<One>(json!({ "template": "ab" })).is_err());
+        // A tool is given and taken by the puppet and the tool template.
+        assert!(serde_json::from_value::<Tooling>(json!({ "template": "ab", "index": 0, "tool": "cd".repeat(32) })).is_ok());
+        assert!(serde_json::from_value::<Tooling>(json!({ "template": "ab", "index": 0 })).is_err());
     }
 
     #[test]
@@ -294,18 +371,22 @@ mod tests {
     }
 
     #[test]
-    fn a_dependency_is_a_template_or_the_whole_is_refused() {
-        let template = json!({ "image": { "digest": "sha256:aa" }, "extra_memory": 0, "extra_disk": 0, "arguments": {} });
-        assert_eq!(dependencies(vec![template.clone()]).expect("one").len(), 1);
-        assert!(dependencies(vec![template, json!({ "image": "sha256:bb" })]).is_err_and(|why| why.starts_with("`dependencies[1]`")));
+    fn a_tool_is_a_templates_id_or_the_whole_is_refused() {
+        let (one, other) = ("ab".repeat(32), "cd".repeat(32));
+        // An id is taken trimmed, and the order asked for is kept.
+        assert_eq!(tools(vec![format!(" {one} "), other.clone()]).expect("two"), [one.clone(), other.clone()]);
+        assert!(tools(vec![one.clone(), "sha256:bb".to_string()]).is_err_and(|why| why.starts_with("`tools[1]` is not a tool template's id")));
+        assert!(tools(vec![one.clone(), other, one.clone()]).is_err_and(|why| why.starts_with("`tools[2]` is listed twice")));
+        assert!(id("`tool`", &format!("{}/name", "ab".repeat(30))).is_err());
     }
 
     #[test]
-    fn a_puppet_is_listed_with_its_dependencies_and_not_this_tool() {
-        let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, arguments: json!({ "puppeteer": { "image": { "digest": "sha256:aa" } }, "dependencies": [{ "image": { "digest": "sha256:bb" } }] }), created: 7 };
-        assert_eq!(stated(&kept, None, None, 0), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "dependencies": [{ "image": { "digest": "sha256:bb" } }], "created": 7, "queued": 0 }));
-        let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: true }), Some("chat"), 3);
+    fn a_puppet_is_listed_with_the_tools_the_daemon_says_it_has() {
+        let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, arguments: json!({ "puppeteer": { "image": { "digest": "sha256:aa" } } }), created: 7 };
+        // Where the daemon did not say, a puppet is listed without what only it knows.
+        assert_eq!(stated(&kept, None, None, 0), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "created": 7, "queued": 0 }));
+        let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: true, tools: vec!["ab".repeat(32)] }), Some("chat"), 3);
         assert_eq!(told["queued"], 3);
-        assert_eq!((told["running"].clone(), told["in_run"].clone(), told["run"].clone()), (json!(true), json!(true), json!("chat")));
+        assert_eq!((told["running"].clone(), told["in_run"].clone(), told["run"].clone(), told["tools"].clone()), (json!(true), json!(true), json!("chat"), json!(["ab".repeat(32)])));
     }
 }

@@ -1,5 +1,5 @@
-//! `POST /register`: the registration, once; the tools the puppet
-//! depends on; and the one thing it asks of the daemon.
+//! `POST /register`: the registration, once; the one tool the puppet
+//! declares; and the one thing it asks of the daemon.
 
 use std::sync::OnceLock;
 
@@ -8,10 +8,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
-use diverge_sdk::daemon::reference::{Dependency, Owner};
+use diverge_sdk::daemon::reference::{Owner, Tool};
 use diverge_sdk::shared::canonical;
 use diverge_sdk::shared::containers::dependencies::Template;
-use diverge_sdk::shared::permission::{Grant, dependency_tools};
+use diverge_sdk::shared::permission::{Grant, tools};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -21,14 +21,14 @@ use crate::stream;
 
 /// The Puppeteer tool the puppet belongs to, as the daemon names it,
 /// once the puppet is registered.
-static PUPPETEER: OnceLock<Dependency> = OnceLock::new();
+static PUPPETEER: OnceLock<Tool> = OnceLock::new();
 
 /// The Puppeteer tool the puppet belongs to, once it is registered.
-pub fn puppeteer() -> Option<&'static Dependency> {
+pub fn puppeteer() -> Option<&'static Tool> {
     PUPPETEER.get()
 }
 
-/// A dependency template's id, as the daemon names the tool made from
+/// A tool template's id, as the daemon names the tool made from
 /// it: the SHA-256, in lowercase hex, of the template's canonical
 /// bytes, with its image's references left out.
 pub fn id_of(template: &Template) -> String {
@@ -39,20 +39,18 @@ pub fn id_of(template: &Template) -> String {
 
 /// What the registration answers, for these arguments. The rules:
 ///
-/// 1. **The Puppeteer tool is declared first**, then every other
-///    dependency, in order. One that is the Puppeteer tool again is
-///    left out.
+/// 1. **The Puppeteer tool is declared, and nothing else.** Every
+///    other tool the puppet has is one its record lists, which the
+///    Puppeteer tool puts there.
 /// 2. **One grant: the Puppeteer tool's API**, of that one tool and no
 ///    other, named by its template's id. The tool is shared by every
-///    agent that declares it, so it is owned by its template.
+///    agent that has it, so it is nobody's in particular.
 pub fn answer(arguments: &Arguments) -> Response {
-    let id = id_of(&arguments.puppeteer);
     // Rule 1.
-    let mut dependencies = vec![arguments.puppeteer.clone()];
-    dependencies.extend(arguments.dependencies.iter().filter(|dependency| id_of(dependency) != id).cloned());
+    let dependencies = vec![arguments.puppeteer.clone()];
     // Rule 2.
-    let puppeteer = dependency_tools::Key { template: id, owner: dependency_tools::Owner::Template };
-    let permissions = vec![Grant::DependencyTools(dependency_tools::Permission::Over { actions: vec![dependency_tools::Over::Api], within: dependency_tools::Within::Tools(vec![puppeteer]) })];
+    let puppeteer = tools::Key { template: id_of(&arguments.puppeteer), owner: tools::Owner::Template };
+    let permissions = vec![Grant::Tools(tools::Permission::Over { actions: vec![tools::Over::Api], within: tools::Within::Tools(vec![puppeteer]) })];
     Response { dependencies, permissions }
 }
 
@@ -72,7 +70,7 @@ pub async fn register(State(state): State<Shared>, Json(request): Json<Request>)
     // Rule 1.
     let arguments = serde_json::from_value::<Arguments>(request.arguments).map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "arguments", "error": error.to_string() }))))?;
     // Rule 2.
-    if PUPPETEER.set(Dependency { template: id_of(&arguments.puppeteer), owner: Owner::Template }).is_err() {
+    if PUPPETEER.set(Tool { template: id_of(&arguments.puppeteer), owner: Owner::Template }).is_err() {
         return Err((StatusCode::CONFLICT, Json(json!({ "kind": "registered", "error": "already registered, and it never changes" }))));
     }
     // Rule 4.
@@ -85,21 +83,21 @@ pub async fn register(State(state): State<Shared>, Json(request): Json<Request>)
 mod tests {
     use super::*;
 
-    /// A dependency template of the image `digest`.
+    /// A tool template of the image `digest`.
     fn template(digest: &str) -> Value {
         json!({ "image": { "digest": digest, "references": [{ "registry": "registry.diverge.network", "name": "diverge/puppeteer" }] }, "extra_memory": 0, "extra_disk": 0, "arguments": {} })
     }
 
     #[test]
     fn the_registration_declares_the_tool_and_asks_for_its_api() {
-        let arguments: Arguments = serde_json::from_value(json!({ "puppeteer": template("sha256:aa"), "dependencies": [template("sha256:bb"), template("sha256:aa")] })).expect("arguments");
+        let arguments: Arguments = serde_json::from_value(json!({ "puppeteer": template("sha256:aa") })).expect("arguments");
         let answered = answer(&arguments);
-        // The tool first, then the other, and the tool not twice.
-        assert_eq!(answered.dependencies.iter().map(|dependency| dependency.image.digest.as_str()).collect::<Vec<_>>(), ["sha256:aa", "sha256:bb"]);
+        // The tool, and nothing else.
+        assert_eq!(answered.dependencies.iter().map(|declared| declared.image.digest.as_str()).collect::<Vec<_>>(), ["sha256:aa"]);
         // The one grant, over the one tool.
         let id = id_of(&arguments.puppeteer);
         assert_eq!(id.len(), 64);
-        assert_eq!(serde_json::to_value(&answered.permissions).expect("JSON"), json!([{ "dependency_tools": { "actions": ["api"], "within": { "tools": [{ "template": id, "owner": "template" }] } } }]));
+        assert_eq!(serde_json::to_value(&answered.permissions).expect("JSON"), json!([{ "tools": { "actions": ["api"], "within": { "tools": [{ "template": id, "owner": "template" }] } } }]));
         // Where the bytes are fetched from is no part of what the tool is.
         let mut elsewhere = arguments.puppeteer.clone();
         elsewhere.image.references.clear();
@@ -108,9 +106,10 @@ mod tests {
 
     #[test]
     fn the_arguments_are_read() {
-        let arguments: Arguments = serde_json::from_value(json!({ "puppeteer": template("sha256:aa") })).expect("no dependencies");
-        assert!(arguments.dependencies.is_empty());
+        assert!(serde_json::from_value::<Arguments>(json!({ "puppeteer": template("sha256:aa") })).is_ok());
         assert!(serde_json::from_value::<Arguments>(json!({})).is_err());
+        // A puppet takes no tools as arguments: the ones it has are on its record.
+        assert!(serde_json::from_value::<Arguments>(json!({ "puppeteer": template("sha256:aa"), "dependencies": [] })).is_err());
         assert!(serde_json::from_value::<Arguments>(json!({ "puppeteer": template("sha256:aa"), "puppeter": 1 })).is_err());
     }
 }
