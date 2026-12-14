@@ -6,20 +6,12 @@
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "The arguments a puppet is made with. The Puppeteer tool writes\nthem when it makes the puppet.",
+    "description": "The Puppeteer tool the puppet belongs to. That tool writes this\nwhen it makes the puppet: nobody else has a reason to.",
     "type": "object",
     "properties": {
       "puppeteer": {
-        "description": "The Puppeteer tool this puppet belongs to, as a dependency\ntemplate: its image, what it gets and what it is made with.\nThe puppet declares it as a dependency, connects to its API,\nand does what it is told there and nothing else.",
+        "description": "The Puppeteer tool this puppet belongs to, as a tool template:\nits image, what it gets and what it is made with. The puppet\ndoes what that tool tells it, and nothing else.",
         "$ref": "#/$defs/Template"
-      },
-      "dependencies": {
-        "description": "The other tools the puppet depends on: each a tool image, with\nwhat a tool of it gets and is made with. The daemon deploys\nthem for the puppet when it starts, and serves them to it\nbeside the tools attached to it. Absent, none.",
-        "type": "array",
-        "items": {
-          "$ref": "#/$defs/Template"
-        },
-        "default": []
       }
     },
     "additionalProperties": false,
@@ -28,15 +20,15 @@
     ],
     "$defs": {
       "Template": {
-        "description": "One tool container an agent's program depends on: everything the\ncaller needs to deploy it that the tool's image does not say for\nitself, as fields and not as words. A tool container depends on\nnothing.\n\nA [`Container`](crate::shared::containers::request::Container) is an\nimage, two limits, mounts and arguments. The image and the\narguments are here, member for member. The limits are the image's\nown — the `memory` and the `disk` of its\n[document](crate::shared::containers::info::Document) — and what\nthis adds to each. The mounts are of two kinds, and a declaration\nmay name both:\n\n1. **The caller's volumes.** A [`provider`](Self::provider) the\n   tool runs on with the volumes of it the tool mounts, and files\n   and directories of providers' volumes served live over FUSE —\n   [`fuse_file_mounts`](Self::fuse_file_mounts) and\n   [`fuse_directory_mounts`](Self::fuse_directory_mounts) — each\n   named as a daemon's own tool template names it.\n2. **The agent's own files and directories.**\n   [`agent_fuse_file_mounts`](Self::agent_fuse_file_mounts) and\n   [`agent_fuse_directory_mounts`](Self::agent_fuse_directory_mounts),\n   each a path in the agent container served live at a path in the\n   tool container: the caller serves the agent container, a\n   `containers::fuse_serve` of the path, and mounts the tool, a\n   `fuse::mount` answered from it.\n\n# What the image says, and this does not\n\nThe image is a tool's: its document's `type` is `tool`, and a\ndeclaration of an agent's image is the registration's error. The\nsame image may be made into a standalone tool as well, from a tool\ntemplate; that is no bar to declaring it here. That document, and\nnot this, says:\n\n1. How the tool is kept running, its\n   [`mode`](crate::shared::containers::info::Mode): lazy or eager.\n2. How far it is shared, its\n   [`scope`](crate::shared::containers::info::Scope): one per\n   agent, or one for all.\n3. The memory and the disk it needs.\n\nSo two agents that declare one image declare one kind of tool, and\nno declaration says of an image what the image does not.\n\n# The agent's mounts are a lazy tool's of one agent\n\nAn agent mount is the declaring agent's own path, so there must be\none agent whose path it is, and that agent's run must be the\ntool's: only an image whose `mode` is `lazy` and whose `scope` is\n`instance` is declared with any. A declaration that names an agent\nmount of an image of any other mode or scope is the registration's\nerror.\n\n# The volumes are any tool's\n\nA provider and a volume mount are declared of an image of any\nmode and any scope. The rules, each the registration's error where\nit is not kept:\n\n1. **A provider only with volume mounts.** A\n   [`provider`](Self::provider) with no volume mount is refused. A\n   tool that names a provider runs on it and on no other; a tool\n   that names none runs where the caller chooses.\n2. **What is named exists.** The provider, and the provider of\n   every FUSE mount, is one the caller knows; every volume named is\n   one its provider lists when the agent registers; every volume is\n   served as the mount asks; and a mount of a volume on another\n   daemon names a record the caller has.\n3. **No permission is asked.** Naming a volume here takes no\n   `mount` over it, and naming another daemon's takes no `relay`\n   over its record: a declaration is the image's, and is deployed\n   as declared.\n4. **Held while declared.** A volume, a provider and another\n   daemon's record that the template names are in use for as long\n   as some agent's latest registration declares the template, and\n   none is deleted until no agent's does: an agent that registers\n   again without it, or is deleted, declares it no longer.\n\nWhat the tool may ask of the caller is not here: the tool's own\nprogram declares it at its registration, every time it starts, as a\nstandalone tool's does — see the `permissions` of the\n[`register`](crate::container_proxy::inside::register) answer.\n\nThere are no instructions: everything the caller deploys is a\nfield, and the caller needs no prose to choose it. The daemon's\nown tool templates are another thing: a record the daemon keeps,\nnamed by a hash, made by a request, of a tool's image, run as a standalone tool;\nthis is what an agent's program declares and a caller deploys.\n\nThere is no name. A dependency is named by its ID: the lowercase\nhexadecimal SHA-256 of its [`canonical`](crate::shared::canonical)\nbytes — this template as compact JSON, absent members omitted, the\nimage's `references` absent too, every object key sorted at every\ndepth, the `arguments` and the mounts included — sixty-four characters, which the caller computes over\n[`hashed`](Self::hashed). Two declarations with one id are one\ndependency, and a list that declares one twice is refused; the same\ntemplate deployed for the same agent, on whatever provider, is the\nsame dependency, and the same template declared under the same\nscope key, by whatever agent, is the same tool. The caller labels\nthe tool's MCP tools by the id when it merges lists, and the\nprogram knows which tool serves each by the keys under `_meta`, see\n[`shared::mcp`](crate::shared::mcp).",
+        "description": "One tool container, as a template: everything the\ncaller needs to deploy it that the tool's image does not say for\nitself, as fields and not as words. An agent's program declares one\nfor each tool it depends on, and it is the daemon's tool template —\nwhat a\n[`tools::templates::create`](crate::daemon::endpoints::tools::templates::create)\nmakes and an agent's record lists by id — one shape and one id\neither way. A tool container depends on nothing.\n\nA [`Container`](crate::shared::containers::request::Container) is an\nimage, two limits, mounts and arguments. The image and the\narguments are here, member for member. The limits are the image's\nown — the `memory` and the `disk` of its\n[document](crate::shared::containers::info::Document) — and what\nthis adds to each. The mounts are of two kinds, and a template\nmay name both:\n\n1. **The caller's volumes.** A [`provider`](Self::provider) the\n   tool runs on with the volumes of it the tool mounts, and files\n   and directories of providers' volumes served live over FUSE —\n   [`fuse_file_mounts`](Self::fuse_file_mounts) and\n   [`fuse_directory_mounts`](Self::fuse_directory_mounts).\n2. **The agent's own files and directories.**\n   [`agent_fuse_file_mounts`](Self::agent_fuse_file_mounts) and\n   [`agent_fuse_directory_mounts`](Self::agent_fuse_directory_mounts),\n   each a path in the agent container served live at a path in the\n   tool container: the caller serves the agent container, a\n   `containers::fuse_serve` of the path, and mounts the tool, a\n   `fuse::mount` answered from it.\n\n# What the image says, and this does not\n\nThe image is a tool's: its document's `type` is `tool`. A\ndeclaration of an agent's image is the registration's error, and a\nlisting of one on an agent's record is the edit's. That document,\nand not this, says:\n\n1. How the tool is kept running, its\n   [`mode`](crate::shared::containers::info::Mode): lazy or eager.\n2. How far it is shared, its\n   [`scope`](crate::shared::containers::info::Scope): one per\n   agent, or one for all.\n3. The memory and the disk it needs.\n\nSo two agents that have a tool of one image have one kind of tool,\nand no template says of an image what the image does not.\n\n# The agent's mounts are a lazy tool's of one agent\n\nAn agent mount is a path of the agent the tool is for, so there\nmust be one agent whose path it is, and that agent's run must be\nthe tool's: only a template of an image whose `mode` is `lazy` and\nwhose `scope` is `instance` names any. A template that names an\nagent mount of an image of any other mode or scope is refused\nwhere an agent comes to have it: the registration's error, where\nit is declared, and the edit's, where it is listed.\n\n# The volumes are any tool's\n\nA provider and a volume mount are named of an image of any\nmode and any scope. The rules, each the error of what makes the\ntemplate — a create, or a registration that declares it — where it\nis not kept:\n\n1. **A provider only with volume mounts.** A\n   [`provider`](Self::provider) with no volume mount is refused. A\n   tool that names a provider runs on it and on no other; a tool\n   that names none runs where the caller chooses.\n2. **What is named exists.** The provider, and the provider of\n   every FUSE mount, is one the caller knows; every volume named is\n   one its provider lists when the template is made; every volume is\n   served as the mount asks; and a mount of a volume on another\n   daemon names a record the caller has.\n3. **A declaration asks no permission.** Naming a volume in a\n   declaration takes no `mount` over it, and naming another\n   daemon's takes no `relay` over its record: a declaration is the\n   image's, and is deployed as declared. A create is a caller's,\n   and takes both.\n4. **Held while the template is there.** A volume, a provider and\n   another daemon's record that the template names are in use for\n   as long as the template is on record, whether or not a tool is\n   made from it, and none is deleted until the template is.\n\nWhat the tool may ask of the caller is not here: the tool's own\nprogram declares it at its registration, every time it starts — see\nthe `permissions` of the\n[`register`](crate::container_proxy::inside::register) answer.\n\nThere are no instructions: everything the caller deploys is a\nfield, and the caller needs no prose to choose it.\n\nThere is no name. A template is named by its ID: the lowercase\nhexadecimal SHA-256 of its [`canonical`](crate::shared::canonical)\nbytes — this template as compact JSON, absent members omitted, the\nimage's `references` absent too, every object key sorted at every\ndepth, the `arguments` and the mounts included — sixty-four characters, which the caller computes over\n[`hashed`](Self::hashed). Two declarations with one id are one\ndependency, and a list that declares one twice is refused; the same\ntemplate under the same owner — the one agent, for an image whose\n`scope` is `instance`, or nobody in particular, for one whose\n`scope` is `template` — is the same tool, whichever way an agent\nhas it. The caller merges\nthe tool's MCP tools into an agent's list under the name the tool's\nown server gives itself, and the\nprogram knows which tool serves each by the keys under `_meta`, see\n[`shared::mcp`](crate::shared::mcp).",
         "type": "object",
         "properties": {
           "image": {
-            "description": "The image: a digest and its references, as a\n`containers::tools::run` request names one. A dependency tool's.",
+            "description": "The image: a digest and its references, as a\n`containers::tools::run` request names one. A tool's.",
             "$ref": "#/$defs/Image"
           },
           "extra_memory": {
-            "description": "The memory the tool container has beyond what its image says it\nneeds, in bytes. `0` gives it what the image needs and no more.\nThe container's limit is the image's own `memory` and this,\nsummed: a sum past 2 to the power 64 less 1 is the\nregistration's error.",
+            "description": "The memory the tool container has beyond what its image says it\nneeds, in bytes. `0` gives it what the image needs and no more.\nThe container's limit is the image's own `memory` and this,\nsummed: a sum past 2 to the power 64 less 1 is refused where\nan agent comes to have the tool — the registration's error, or\nthe edit's.",
             "type": "integer",
             "format": "uint64",
             "minimum": 0
@@ -90,7 +82,7 @@
             }
           },
           "expose": {
-            "description": "What of the tool is reached at a public URL: see\n[`expose`](crate::daemon::expose). Of an image of any mode and\nscope. Open for as long as some agent's latest registration\ndeclares the template. Absent when empty.",
+            "description": "What of the tool is reached at a public URL: see\n[`expose`](crate::daemon::expose). Of an image of any mode and\nscope. Open for as long as the tool is there to expose. Absent\nwhen empty.",
             "type": "array",
             "items": {
               "$ref": "#/$defs/Expose"
@@ -244,7 +236,7 @@
         ]
       },
       "FuseMount": {
-        "description": "A file or a directory in a volume of some provider the daemon\nknows, mounted into the agent's container over FUSE: which\nprovider, which of its volumes, where in it, and where it appears\nin the container. Which of the two it is, is which list of the\n[`Frame`](super::Frame) it is on.\n\n# Any provider's volume, the daemon between\n\nA volume is one provider's, and a container runs on one provider;\na FUSE mount is how a container reaches a volume that is not its\nown provider's. The daemon stands between: it holds the volume\nserved on its provider — the provider protocol's `volumes::fuse_serve`,\nwhich answers the nine asks a FUSE mount makes — and answers the\ncontainer's provider, which relays the mount's asks, by forwarding\neach ask to that FUSE serve as it is and each answer back. Every mount\nnames its own provider, so one agent's mounts may come from\nseveral; the daemon opens one FUSE serve per distinct provider and\nvolume for the agent's life. The provider named may be the one\nthe agent runs on. Nothing forbids it, though a\n[`VolumeMount`](super::VolumeMount) on the create's\n[`Provider`](super::Provider) reaches the same volume without the\nround trips.\n\nEvery one is mounted before the agent runs, as a filesystem the\ndaemon serves: the mount point is the file or the directory\nitself, made if absent with every missing parent directory made\ntoo, and the directory around it stays whatever the image or\nanother mount made it. Nothing copies the contents in or reads\nthem back, and nothing is buffered anywhere along the way: every\nstat, every read of a piece, every write of a piece, every\ntruncation, every change of mode, owner or times, every listing,\nremoval, rename and new directory in the container is one ask,\nanswered from the volume in place as it comes — so what the\ncontainer sees is the volume as it is, with the mode, owner and\ntimes the volume records, and what it writes lands in it as it is\nwritten. It is for the credential files vendor CLIs rewrite when\nthey refresh a login, kept in a volume of a provider that runs\nbeside the daemon.\n\n# The volume's mode\n\nA persistent volume changes in place. An ephemeral volume is\nserved on a layer of the FUSE serve's own: the container starts from\nthe volume as it is, its changes land in the layer, the layer holds\nat most the mount's [`overlay_disk`](Self::overlay_disk) bytes, and\nthe layer goes when the agent does. A read-only volume is served read-only\nto the container: every read, listing and stat goes through, and\nevery write, truncation, change of attributes, removal, rename and\nnew directory is refused by the volume's provider, the program\nseeing a read-only filesystem.\n\n# The volume is held for the run's life\n\nAs its provider holds a volume a container mounts: from the\nmoment the agent's container starts until its run ends — the\ncontainer stopped as unused, deleted, or gone with its provider —\nthe volume is served, and its provider refuses to examine, read,\nwrite, walk, resize or delete it meanwhile; between runs it is\nfree. Any number of the caller's agents may mount one ephemeral\nor read-only volume at once, beside any container of that\nprovider that mounts it; a persistent volume has at most one FUSE\nserve at a time and none beside a running container, and the\ndaemon's serve for this agent's run is that serve. A serve the\nprovider refuses at a start — no such volume, one held to itself,\na persistent one served or mounted by anyone — is the start's\nerror, kept in the agent's log; the create checks only that the\nprovider is one the daemon knows.\n\nA FILE mount is one regular file that can be read and overwritten\nin place — opened, truncated, written, closed — but never deleted\nor moved, and never replaced by a rename: the mount point is the\nfile itself, and the kernel refuses to unlink or rename a mount\npoint, so a program that saves by writing a temporary beside the\nfile and renaming it over the file fails at the rename. A\nDIRECTORY mount is for that program: a whole tree, whose every\nentry can be created, overwritten by either method, renamed and\ndeleted, and whose root alone is fixed.\n\n# A volume on another daemon\n\nA mount may name a volume that is no provider of this daemon's:\none on a remote daemon, named by [`daemon`](Self::daemon), this\ndaemon's record of it, and reached beyond it along\n[`route`](Self::route). The provider and the volume are then that\ndaemon's, named as that daemon names them. The rules:\n\n1. **One permission here.** Naming a remote daemon's volume takes\n   the daemons grant's `relay` over the record `daemon` names — the\n   one permission to use a remote daemon — and nothing else of this\n   daemon's: it knows nothing of that daemon's providers or\n   volumes, and judges none of them.\n2. **The rest is the other daemon's.** At the run's start the\n   daemon opens that daemon's\n   [`volumes::fuse_serve`](crate::daemon::endpoints::volumes::fuse_serve)\n   of the volume, as the account its record names, with `route` as\n   the request's [`relay`](crate::shared::relay::Relay), and answers\n   the container's asks from it. Whether that account may be\n   served the volume — its `fuse_serve` grant there — and every\n   `relay` along the route are each daemon's own to judge, as a\n   relayed request of any kind is judged. A serve refused is the\n   start's error.\n3. **Fixed at the create.** The record and the route are part of\n   the mount, and a mount is never changed, only added.\n4. **The record is in use.** A remote daemon's record a mount names\n   is not deleted while the agent or the tool that names it exists.\n\n# A serve that ends ends the run\n\nA mount is a promise that the container can read and write what it\nmounted. Where the mount's serve ends before the run does — the\nvolume's provider gone, or the connection to the volume's daemon\ngone, at any hop — the run is ended as failed, its reason\n`mount_lost`, for a volume of this daemon's and of another's alike.\n\nNothing here says a mount may not change: the daemon forwards\nevery mutation, the volume's provider allows what its volume\nallows, and the program in the container sees that provider's own\nrefusals.",
+        "description": "A file or a directory in a volume of some provider the daemon\nknows, mounted into the agent's container over FUSE: which\nprovider, which of its volumes, where in it, and where it appears\nin the container. Which of the two it is, is which list of the\n[`Frame`](super::Frame) it is on.\n\n# Any provider's volume, the daemon between\n\nA volume is one provider's, and a container runs on one provider;\na FUSE mount is how a container reaches a volume that is not its\nown provider's. The daemon stands between: it holds the volume\nserved on its provider — the provider protocol's `volumes::fuse_serve`,\nwhich answers the nine asks a FUSE mount makes — and answers the\ncontainer's provider, which relays the mount's asks, by forwarding\neach ask to that FUSE serve as it is and each answer back. Every mount\nnames its own provider, so one agent's mounts may come from\nseveral; the daemon opens one FUSE serve per distinct provider and\nvolume for the agent's life. The provider named may be the one\nthe agent runs on. Nothing forbids it, though a\n[`VolumeMount`](super::VolumeMount) on the create's\n[`Provider`](super::Provider) reaches the same volume without the\nround trips.\n\nEvery one is mounted before the agent runs, as a filesystem the\ndaemon serves: the mount point is the file or the directory\nitself, made if absent with every missing parent directory made\ntoo, and the directory around it stays whatever the image or\nanother mount made it. Nothing copies the contents in or reads\nthem back, and nothing is buffered anywhere along the way: every\nstat, every read of a piece, every write of a piece, every\ntruncation, every change of mode, owner or times, every listing,\nremoval, rename and new directory in the container is one ask,\nanswered from the volume in place as it comes — so what the\ncontainer sees is the volume as it is, with the mode, owner and\ntimes the volume records, and what it writes lands in it as it is\nwritten. It is for the credential files vendor CLIs rewrite when\nthey refresh a login, kept in a volume of a provider that runs\nbeside the daemon.\n\n# The volume's mode\n\nA persistent volume changes in place. An ephemeral volume is\nserved on a layer of the FUSE serve's own: the container starts from\nthe volume as it is, its changes land in the layer, the layer holds\nat most the mount's [`overlay_disk`](Self::overlay_disk) bytes, and\nthe layer goes when the agent does. A read-only volume is served read-only\nto the container: every read, listing and stat goes through, and\nevery write, truncation, change of attributes, removal, rename and\nnew directory is refused by the volume's provider, the program\nseeing a read-only filesystem.\n\n# The volume is held for the run's life\n\nAs its provider holds a volume a container mounts: from the\nmoment the agent's container starts until its run ends — the\ncontainer stopped as unused, deleted, or gone with its provider —\nthe volume is served, and its provider refuses to examine, read,\nwrite, walk, resize or delete it meanwhile; between runs it is\nfree. Any number of the caller's agents may mount one ephemeral\nor read-only volume at once, beside any container of that\nprovider that mounts it; a persistent volume has at most one FUSE\nserve at a time and none beside a running container, and the\ndaemon's serve for this agent's run is that serve. A serve the\nprovider refuses at a start — no such volume, one held to itself,\na persistent one served or mounted by anyone — is the start's\nerror, kept in the agent's log; the create checks only that the\nprovider is one the daemon knows.\n\nA FILE mount is one regular file that can be read and overwritten\nin place — opened, truncated, written, closed — but never deleted\nor moved, and never replaced by a rename: the mount point is the\nfile itself, and the kernel refuses to unlink or rename a mount\npoint, so a program that saves by writing a temporary beside the\nfile and renaming it over the file fails at the rename. A\nDIRECTORY mount is for that program: a whole tree, whose every\nentry can be created, overwritten by either method, renamed and\ndeleted, and whose root alone is fixed.\n\n# A volume on another daemon\n\nA mount may name a volume that is no provider of this daemon's:\none on a remote daemon, named by [`daemon`](Self::daemon), this\ndaemon's record of it, and reached beyond it along\n[`route`](Self::route). The provider and the volume are then that\ndaemon's, named as that daemon names them. The rules:\n\n1. **One permission here.** Naming a remote daemon's volume takes\n   the daemons grant's `relay` over the record `daemon` names — the\n   one permission to use a remote daemon — and nothing else of this\n   daemon's: it knows nothing of that daemon's providers or\n   volumes, and judges none of them.\n2. **The rest is the other daemon's.** At the run's start the\n   daemon opens that daemon's\n   [`volumes::fuse_serve`](crate::daemon::endpoints::volumes::fuse_serve)\n   of the volume, as the account its record names, with `route` as\n   the request's [`relay`](crate::shared::relay::Relay), and answers\n   the container's asks from it. Whether that account may be\n   served the volume — its `fuse_serve` grant there — and every\n   `relay` along the route are each daemon's own to judge, as a\n   relayed request of any kind is judged. A serve refused is the\n   start's error.\n3. **Fixed at the create.** The record and the route are part of\n   the mount, and a mount is never changed, only added.\n4. **The record is in use.** A remote daemon's record a mount names\n   is not deleted while the agent or the template that names it\n   exists.\n\n# A serve that ends ends the run\n\nA mount is a promise that the container can read and write what it\nmounted. Where the mount's serve ends before the run does — the\nvolume's provider gone, or the connection to the volume's daemon\ngone, at any hop — the run is ended as failed, its reason\n`mount_lost`, for a volume of this daemon's and of another's alike.\n\nNothing here says a mount may not change: the daemon forwards\nevery mutation, the volume's provider allows what its volume\nallows, and the program in the container sees that provider's own\nrefusals.",
         "type": "object",
         "properties": {
           "daemon": {
@@ -418,71 +410,49 @@
 ---
 # Puppeteer agent, eager
 
-A puppet: an agent with no model, which does nothing of its own. It is
-made by the [Puppeteer](https://diverge.network/registry/diverge/puppeteer)
-tool, for the agent that asks that tool for one, and that agent
-controls it through the tool. Source:
-[github.com/divergenetwork/Puppeteer](https://github.com/divergenetwork/Puppeteer).
+A puppet: an agent with no model, which does nothing of its own. It
+does only what the agent that made it has it do: say this, call that
+tool, end the run.
 
-It is **eager**: kept running for as long as it is. It holds its stream
-to the tool always, so the tool can have it call a tool at any time,
-and can tell it to begin a run of its own.
+## You do not make one
+
+The [Puppeteer](https://diverge.network/registry/diverge/puppeteer)
+tool makes a puppet for an agent that asks it for one, and that agent
+controls it through the tool. Give an agent the Puppeteer tool, as its
+own page says, and it can make puppets.
+
+It is **eager**: its container is kept running for as long as it
+exists. It can be had to begin a run of its own, and to call a tool in
+any run it is in.
 
 The other puppet is
 [`puppeteer-agent-lazy`](https://diverge.network/registry/diverge/puppeteer-agent-lazy).
 
+## What you see of one
+
+- **An agent on your daemon** named `puppet-eager-…`, tagged
+  `puppeteer-…`.
+- **It is messaged like any agent.** It takes chat and structured
+  decisions, with text, images, audio and files, and reads none of
+  them: each waits for the agent that made it.
+- **Its log has only what it was made to say and call.** It answers
+  nothing by itself, and its run stays open until the agent that made
+  it ends it.
+- **Its tools are the ones its record lists**, which the Puppeteer
+  tool puts there and takes away, and the Puppeteer tool itself.
+
 ## Arguments
 
-The Puppeteer tool writes them when it makes the puppet. Nobody else
-has a reason to.
+One, which the Puppeteer tool writes: `puppeteer`, the Puppeteer tool
+the puppet belongs to.
 
-```json
-{ "puppeteer": { "image": {…}, "extra_memory": 0, "extra_disk": 0, "arguments": {…} }, "dependencies": [] }
-```
+## What it is allowed to do
 
-- **`puppeteer`:** the Puppeteer tool the puppet belongs to, as a
-  dependency template. The puppet declares it as a dependency and
-  connects to its API.
-- **`dependencies`:** the other tools the puppet depends on, each a
-  tool image with what a tool of it gets and is made with. The daemon
-  deploys them for the puppet and serves them to it. Absent, none.
-
-It takes no credential.
-
-## What it does
-
-Whatever it is handed, it tells the tool, and does nothing else with:
-
-- a chat's messages, and every message that arrives while that run is
-  open;
-- a structured decision;
-- a run of its own.
-
-It takes text, images, audio and files alike, since it reads none of
-them.
-
-What the tool tells it, it does:
-
-- `emit`: it says one chunk in the open run. **It says nothing the
-  tool did not tell it to**: not an answer, and not the message it was
-  handed said back. A message shows in the puppet's log only once the
-  tool has the puppet say it.
-- `end`: it ends the run. A run stays open until the tool ends it.
-- `autonomous`: it asks for a run of its own, and answers when a run
-  begins. One asked for while a run is open is refused.
-- `kill`: it ends its program, and its container with it, as an agent
-  that crashed. In a run it is killed only with a notification, which
-  it says there as a fatal one first; in no run, only with none.
-- `list_tools`, `call_tool`, `list_resources`, `read_resource`: it
-  makes that MCP exchange as itself, with the tools it is served, and
-  answers what came back. Several run at once.
+It asks for one thing: to use the API of the Puppeteer tool it belongs
+to, which is how it is told what to do.
 
 ## What it keeps
 
-Nothing. The run in progress is in its memory, and the tool is told
-all of it again whenever the stream between them is made again.
+Nothing.
 
-## What it needs
-
-128 MiB of memory and 256 MiB of disk. It asks the daemon for one
-permission: the API of the one Puppeteer tool it belongs to.
+Source: [github.com/divergenetwork/Puppeteer](https://github.com/divergenetwork/Puppeteer).
