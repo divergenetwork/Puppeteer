@@ -12,7 +12,7 @@ license = "MIT"
 repository = "https://github.com/divergenetwork/Puppeteer"
 
 [workspace.dependencies]
-diverge-sdk = { version = "1.0.6" }
+diverge-sdk = { version = "1.0.7" }
 axum = { version = "0.8.9" }
 schemars = { version = "1.2.3" }
 serde = { version = "1.0.229", features = ["derive"] }
