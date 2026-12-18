@@ -22,7 +22,7 @@ axum = { workspace = true }
 futures-util = { workspace = true, features = ["sink"] }
 # The MCP types a command and its answer are made of. The session with
 # the proxy is the SDK's.
-rmcp = { version = "3.11.0", default-features = false, features = ["client"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["client"] }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
