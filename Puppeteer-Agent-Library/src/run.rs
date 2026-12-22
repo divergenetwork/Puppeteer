@@ -76,15 +76,21 @@ pub async fn run(State(state): State<Shared>, Json(request): Json<Request>) -> R
     Ok(Sse::new(futures_util::stream::unfold((chunks, held), |(mut chunks, held)| async move { chunks.recv().await.map(|chunk| (Ok(event(&chunk)), (chunks, held))) })))
 }
 
-/// `POST /enqueue`: messages for the run in progress, answered at
-/// once. The rules:
+/// `POST /enqueue`: messages for the run in progress, or a structured
+/// decision for the decision's run in progress, answered at once. The
+/// rules:
 ///
-/// 1. `204` is every message accepted: they have joined the open run,
-///    and the tool is told.
-/// 2. No run open is `409 {"kind":"closed"}`, none accepted: the proxy
-///    keeps them, and starts the next run on them.
+/// 1. `204` is everything accepted: it has joined the open run, and
+///    the tool is told.
+/// 2. No run open, or a decision for a run no decision started, is
+///    `409 {"kind":"closed"}`, nothing accepted: the proxy keeps it,
+///    and starts the next run on it.
 pub async fn enqueue(State(state): State<Shared>, Json(request): Json<enqueue::request::Request>) -> Result<StatusCode, Refusal> {
-    match state.runs.enqueue(request.messages).await {
+    let joined = match request {
+        enqueue::request::Request::Chat { messages } => state.runs.enqueue(messages).await,
+        enqueue::request::Request::StructuredDecisions(decision) => state.runs.decide(decision).await,
+    };
+    match joined {
         // Rule 1.
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         // Rule 2.

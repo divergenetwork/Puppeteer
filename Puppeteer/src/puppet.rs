@@ -114,7 +114,7 @@ pub async fn make_template(state: &Shared, template: Template) -> Result<String,
     use agents::templates::create::client::execute::execute;
     use agents::templates::create::client::request::Frame as Request;
     use agents::templates::create::server::response::Frame as Answer;
-    let request = &Request { template, relay: None };
+    let request = &Request { template, relay: None, via: None };
     match state.daemon.open(&state.client, "the puppet's template", |handle| async move { execute(&handle, request).await }).await? {
         Answer::Created(id) | Answer::Exists(id) => Ok(id),
         Answer::Forbidden => Err("the daemon does not let this tool make an agent template".to_string()),
@@ -144,7 +144,7 @@ pub async fn make(state: &Shared, template: &str, agent_name: &str, tag: &str) -
     use agents::create::client::execute::execute;
     use agents::create::client::request::Frame as Request;
     use agents::create::server::response::Frame as Answer;
-    let request = &Request { inner: Inner { template: template.to_string(), provider: None, volume_mounts: Vec::new(), fuse_file_mounts: Vec::new(), fuse_directory_mounts: Vec::new() }, name: Some(agent_name.to_string()), relay: None };
+    let request = &Request { inner: Inner { template: template.to_string(), provider: None, volume_mounts: Vec::new(), fuse_file_mounts: Vec::new(), fuse_directory_mounts: Vec::new() }, name: Some(agent_name.to_string()), relay: None, via: None };
     match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(unmade(false))? {
         Answer::Created => {}
         Answer::InUse => return Err(unmade(false)(format!("an agent on the daemon is named {agent_name} already"))),
@@ -154,7 +154,7 @@ pub async fn make(state: &Shared, template: &str, agent_name: &str, tag: &str) -
     use agents::tag::client::execute::execute as tagging;
     use agents::tag::client::request::Frame as Tag;
     use agents::tag::server::response::Frame as Tagged;
-    let request = &Tag { agent: named(agent_name, None), tags: vec![tag.to_string()], relay: None };
+    let request = &Tag { agent: named(agent_name, None), tags: vec![tag.to_string()], relay: None, via: None };
     match state.daemon.open(&state.client, "the puppet", |handle| async move { tagging(&handle, request).await }).await.map_err(unmade(true))? {
         Tagged::Tagged => {}
         Tagged::NotFound => return Err(unmade(false)("the puppet was made, and is gone".to_string())),
@@ -187,7 +187,7 @@ pub async fn get(state: &Shared, agent: reference::Agent) -> Result<Option<Found
     use agents::get::client::execute::execute;
     use agents::get::client::request::Frame as Request;
     use agents::get::server::response::Frame as Answer;
-    let request = &Request { agent, relay: None };
+    let request = &Request { agent, relay: None, via: None };
     match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
         Answer::Found(found) => Ok(Some(Found { index: found.index, running: found.deployed, in_run: found.active, tools: found.tools.keys().cloned().collect() })),
         Answer::NotFound => Ok(None),
@@ -241,7 +241,7 @@ async fn listed(state: &Shared, agent: reference::Agent, id: &str, operation: Op
     use agents::edit::client::execute::execute;
     use agents::edit::client::request::Frame as Request;
     use agents::edit::server::response::{Frame as Answer, ToolRefusal};
-    let request = &Request { agent, patch: vec![operation], relay: None };
+    let request = &Request { agent, patch: vec![operation], relay: None, via: None };
     match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(Refused::Failed)? {
         Answer::Edited => Ok(()),
         Answer::PartlyEdited { failed } => Err(match failed.into_iter().find(|failure| failure.template == id).map(|failure| failure.reason) {
@@ -293,7 +293,7 @@ pub async fn delete(state: &Shared, agent: reference::Agent) -> Result<Deleted, 
     use agents::delete::client::execute::execute;
     use agents::delete::client::request::Frame as Request;
     use agents::delete::server::response::Frame as Answer;
-    let request = &Request { agent, relay: None };
+    let request = &Request { agent, relay: None, via: None };
     match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
         Answer::Deleted | Answer::NotFound => Ok(Deleted::Gone),
         Answer::Active => Ok(Deleted::Active),

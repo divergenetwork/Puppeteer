@@ -20,11 +20,13 @@
 //! 4. **A notification is never fatal.** A fatal one is a run's last
 //!    word, and no tool here says it.
 //! 5. **A structured decision is said only as the answer to one.**
-//!    The puppet's run is one it was handed a structured decision
-//!    for; the answers are answers to that decision's questions, as
-//!    [`decision`](crate::decision) holds them; and they are said
-//!    once. Anything else is the tool's error, and nothing is said.
-//!    The others are said in a run of any kind.
+//!    The puppet's run is one a structured decision started; `key`
+//!    names a decision the run was handed, the one that started it or
+//!    one that joined it; the answers are answers to that decision's
+//!    questions, as [`decision`](crate::decision) holds them; and they
+//!    are said once, under that key. Anything else is the tool's
+//!    error, and nothing is said. The others are said in a run of any
+//!    kind.
 //! 6. **None of them ends the run.** A structured decision's answer
 //!    is what its run was for, and the run is still open after it.
 
@@ -76,6 +78,8 @@ pub struct Decision {
     pub template: String,
     /// The puppet's number among the agents of that template.
     pub index: u64,
+    /// The decision answered, by its `key`, as `read_messages` gives it.
+    pub key: String,
     /// The puppet's answer to every question it was asked, and to no
     /// other, by the question's `id`, each as probabilities from 0 to
     /// 1; a choice's sum to 1, and a score's do. A yes or no:
@@ -158,29 +162,37 @@ pub async fn structured_decision(state: &Shared, owner: Owner, parameters: Decis
 /// rules, each the tool's error with nothing said:
 ///
 /// 1. The puppet is in a run.
-/// 2. The run is one it was handed a structured decision for.
-/// 3. That decision has not been answered already.
-/// 4. The answers are answers to its questions.
+/// 2. The run is one a structured decision started.
+/// 3. `key` names a decision the run was handed.
+/// 4. That decision has not been answered already.
+/// 5. The answers are answers to its questions.
 async fn decide(link: &Link, parameters: Decision) -> Result<Value, String> {
     let puppet = format!("the puppet {} of the template {}", parameters.index, parameters.template.trim());
+    let key = parameters.key.as_str();
     // Rule 1.
     let Some(running) = link.running() else {
         return Err(format!("{puppet} is in no run, and a structured decision is answered only in the run it was handed in: nothing was said"));
     };
     // Rule 2.
-    let Request::StructuredDecisions(asked) = &running.request else {
+    if !matches!(running.request, Request::StructuredDecisions(_)) {
         return Err(format!("{puppet} is in a run of the kind `{}`, and was handed no structured decision to answer: nothing was said", running.kind()));
-    };
-    // Rule 3.
-    if running.answered {
-        return Err(format!("{puppet} has answered the structured decision it was handed already, and a decision is answered once: nothing was said"));
     }
+    // Rule 3.
+    let handed = running.handed();
+    let Some(asked) = handed.iter().find(|decision| decision.key == key) else {
+        let keys = handed.iter().map(|decision| format!("`{}`", decision.key)).collect::<Vec<_>>().join(", ");
+        return Err(format!("{puppet} was handed no structured decision with the key `{key}` in its run: it was handed {keys}. Nothing was said"));
+    };
     // Rule 4.
-    decision::validate(&asked.questions, &parameters.decisions).map_err(|why| format!("that is no answer to the structured decision {puppet} was handed, and nothing was said: {why}"))?;
-    let chunk = Box::new(chunk("structured_decisions_response", json!({ "decisions": parameters.decisions }))?);
+    if running.answered.iter().any(|answered| answered == key) {
+        return Err(format!("{puppet} has answered the structured decision `{key}` already, and a decision is answered once: nothing was said"));
+    }
+    // Rule 5.
+    decision::validate(&asked.questions, &parameters.decisions).map_err(|why| format!("that is no answer to the structured decision `{key}` {puppet} was handed, and nothing was said: {why}"))?;
+    let chunk = Box::new(chunk("structured_decisions_response", json!({ "key": key, "decisions": parameters.decisions }))?);
     let run = running.id;
     link.command(|id| Down::Emit { id, run: run.clone(), chunk }).await?;
-    link.answered(&run);
+    link.answered(&run, key);
     Ok(json!({ "sent": true }))
 }
 
@@ -225,8 +237,10 @@ mod tests {
         assert!(serde_json::from_value::<Text>(json!({ "template": "t", "index": 0 })).is_err());
         assert!(serde_json::from_value::<Media>(json!({ "template": "t", "index": 0, "data": "aGk=", "mime_type": "image/png" })).is_ok());
         assert!(serde_json::from_value::<Media>(json!({ "template": "t", "index": 0, "data": "aGk=" })).is_err());
-        assert!(serde_json::from_value::<Decision>(json!({ "template": "t", "index": 0, "decisions": { "ship": { "noul": 0.5 } } })).is_ok());
-        assert!(serde_json::from_value::<Decision>(json!({ "template": "t", "index": 0, "decisions": [] })).is_err());
+        assert!(serde_json::from_value::<Decision>(json!({ "template": "t", "index": 0, "key": "k", "decisions": { "ship": { "noul": 0.5 } } })).is_ok());
+        assert!(serde_json::from_value::<Decision>(json!({ "template": "t", "index": 0, "key": "k", "decisions": [] })).is_err());
+        // The decision answered is named.
+        assert!(serde_json::from_value::<Decision>(json!({ "template": "t", "index": 0, "decisions": { "ship": { "noul": 0.5 } } })).is_err());
         assert!(serde_json::from_value::<Notification>(json!({ "template": "t", "index": 0, "message": "anything" })).is_ok());
         // A notification is never fatal: there is no way to say so.
         assert!(serde_json::from_value::<Notification>(json!({ "template": "t", "index": 0, "message": "x", "is_fatal": true })).is_err());
@@ -236,7 +250,8 @@ mod tests {
     fn a_structured_decision_is_said_only_as_the_answer_to_one() {
         tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
             let (link, mut commands) = Link::new();
-            let deciding = |decisions: Value| serde_json::from_value::<Decision>(json!({ "template": "t", "index": 0, "decisions": decisions })).expect("parameters");
+            let deciding_on = |key: &str, decisions: Value| serde_json::from_value::<Decision>(json!({ "template": "t", "index": 0, "key": key, "decisions": decisions })).expect("parameters");
+            let deciding = |decisions: Value| deciding_on("k", decisions);
             let good = json!({ "ship": { "noul": 0.8 } });
             // In no run, and in a run that is no decision's: nothing is said.
             link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string());
@@ -253,12 +268,24 @@ mod tests {
             // An answer to it is said, once.
             let puppet = async {
                 let said = serde_json::to_value(commands.recv().await.expect("a command")).expect("JSON");
-                assert_eq!((said["type"].clone(), said["run"].clone(), said["chunk"]["type"].clone(), said["chunk"]["decisions"]["ship"]["noul"].clone()), (json!("emit"), json!("d"), json!("structured_decisions_response"), json!(0.8)));
+                assert_eq!((said["type"].clone(), said["run"].clone(), said["chunk"]["type"].clone(), said["chunk"]["key"].clone(), said["chunk"]["decisions"]["ship"]["noul"].clone()), (json!("emit"), json!("d"), json!("structured_decisions_response"), json!("k"), json!(0.8)));
                 link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string());
             };
             let (sent, ()) = tokio::join!(decide(&link, deciding(good.clone())), puppet);
             assert_eq!(sent, Ok(json!({ "sent": true })));
-            assert!(decide(&link, deciding(good)).await.is_err_and(|why| why.contains("answered once")));
+            assert!(decide(&link, deciding(good.clone())).await.is_err_and(|why| why.contains("answered once")));
+            // A key the run was not handed is not answered.
+            assert!(decide(&link, deciding_on("other", good.clone())).await.is_err_and(|why| why.contains("no structured decision with the key `other`")));
+            // A decision that joined the run is answered under its own key, against its own questions.
+            link.heard(&json!({ "type": "decided", "run": "d", "decision": { "key": "k2", "content": [], "questions": [{ "type": "noul", "id": "merge", "instructions": [] }] } }).to_string());
+            assert!(decide(&link, deciding_on("k2", good)).await.is_err_and(|why| why.contains("`ship`, which is none of the questions")));
+            let puppet = async {
+                let said = serde_json::to_value(commands.recv().await.expect("a command")).expect("JSON");
+                assert_eq!(said["chunk"]["key"], "k2");
+                link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string());
+            };
+            let (sent, ()) = tokio::join!(decide(&link, deciding_on("k2", json!({ "merge": { "noul": 0.1 } }))), puppet);
+            assert_eq!(sent, Ok(json!({ "sent": true })));
         });
     }
 }

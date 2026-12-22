@@ -18,7 +18,8 @@
 //!    for it**: its hello states the open run, and it says when one
 //!    begins and when one ends. So this tool knows what kind of run it
 //!    is, a chat, a structured decision or a run of the puppet's own,
-//!    and a decision's questions.
+//!    and the questions of each decision it was handed: the one that
+//!    started it, and each that joined it.
 //! 4. **A command is answered once, or the stream ended.** Each is
 //!    sent with an id of its own and waits for the answer with that
 //!    id, so any number are in flight at once. A stream that ends
@@ -43,6 +44,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use diverge_sdk::container_proxy::inside::agent::run::request::Request;
+use diverge_sdk::shared::containers::structured_decisions::Decision;
 use puppeteer_agent_library::protocol::{Down, Outcome, PATH, Up};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -74,8 +76,11 @@ pub struct Running {
     /// What the puppet was handed for it: a chat's messages, a
     /// structured decision, or nothing for a run of its own.
     pub request: Request,
-    /// Whether the decision it was handed has been answered.
-    pub answered: bool,
+    /// The decisions that joined it after it began, in order.
+    pub decisions: Vec<Decision>,
+    /// The keys of the decisions it was handed that have been
+    /// answered.
+    pub answered: Vec<String>,
     /// How many things the puppet was handed in it so far: the place
     /// of the next. Rule 6.
     pub taken: u64,
@@ -105,6 +110,16 @@ fn placed(from: u64, items: impl IntoIterator<Item = Item>) -> Vec<(u64, Item)> 
 }
 
 impl Running {
+    /// Every decision the run was handed: the one that started it, then
+    /// each that joined it.
+    pub fn handed(&self) -> Vec<&Decision> {
+        let first = match &self.request {
+            Request::StructuredDecisions(decision) => Some(decision),
+            _ => None,
+        };
+        first.into_iter().chain(&self.decisions).collect()
+    }
+
     /// The kind of run it is, in a word.
     pub fn kind(&self) -> &'static str {
         match self.request {
@@ -150,10 +165,10 @@ impl Link {
         self.inner().run.clone()
     }
 
-    /// The decision of the run `id` has been answered.
-    pub fn answered(&self, id: &str) {
+    /// The decision `key` of the run `id` has been answered.
+    pub fn answered(&self, id: &str, key: &str) {
         if let Some(running) = self.inner().run.as_mut().filter(|running| running.id == id) {
-            running.answered = true;
+            running.answered.push(key.to_string());
         }
     }
 
@@ -172,17 +187,18 @@ impl Link {
             Up::Hello { run, .. } => {
                 let mut heard = vec![Heard::Only { open: run.as_ref().map(|open| open.id.clone()) }];
                 let running = run.map(|open| {
-                    let items = placed(0, Item::handed(&open.request).into_iter().chain(open.enqueued.into_iter().map(Item::Chat)));
-                    let answered = inner.run.as_ref().is_some_and(|running| running.id == open.id && running.answered);
+                    let joined = open.decisions.iter().cloned().map(Item::StructuredDecisions);
+                    let items = placed(0, Item::handed(&open.request).into_iter().chain(open.enqueued.into_iter().map(Item::Chat)).chain(joined));
+                    let answered = inner.run.as_ref().filter(|running| running.id == open.id).map(|running| running.answered.clone()).unwrap_or_default();
                     heard.push(Heard::Handed { run: open.id.clone(), items: items.clone() });
-                    Running { answered, id: open.id, request: open.request, taken: items.len() as u64 }
+                    Running { answered, id: open.id, request: open.request, decisions: open.decisions, taken: items.len() as u64 }
                 });
                 inner.run = running;
                 heard
             }
             Up::Run { id, request } => {
                 let items = placed(0, Item::handed(&request));
-                inner.run = Some(Running { id: id.clone(), request, answered: false, taken: items.len() as u64 });
+                inner.run = Some(Running { id: id.clone(), request, decisions: Vec::new(), answered: Vec::new(), taken: items.len() as u64 });
                 vec![Heard::Only { open: Some(id.clone()) }, Heard::Handed { run: id, items }]
             }
             Up::Enqueued { run, messages } => match inner.run.as_mut().filter(|running| running.id == run) {
@@ -192,6 +208,16 @@ impl Link {
                     vec![Heard::Handed { run, items }]
                 }
                 // Messages of a run the puppet is not in join none.
+                None => Vec::new(),
+            },
+            Up::Decided { run, decision } => match inner.run.as_mut().filter(|running| running.id == run) {
+                Some(running) => {
+                    let items = placed(running.taken, [Item::StructuredDecisions(decision.clone())]);
+                    running.taken += 1;
+                    running.decisions.push(decision);
+                    vec![Heard::Handed { run, items }]
+                }
+                // A decision of a run the puppet is not in joins none.
                 None => Vec::new(),
             },
             Up::Ended { run, .. } => {

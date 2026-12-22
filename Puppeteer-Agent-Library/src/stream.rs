@@ -108,7 +108,7 @@ async fn dial(state: &Shared) -> Result<WebSocketStream<DuplexStream>, String> {
     let puppeteer = register::puppeteer().ok_or("the puppet is not registered")?;
     // Rule 1.
     let headers = [("connection", "upgrade".to_string()), ("upgrade", "websocket".to_string()), ("sec-websocket-version", "13".to_string()), ("sec-websocket-key", generate_key())];
-    let request = &Request { tool: puppeteer.clone(), head: Head { method: "GET".to_string(), path: PATH.to_string(), headers: headers.into_iter().map(|(name, value)| (name.to_string(), value)).collect() }, relay: None };
+    let request = &Request { tool: puppeteer.clone(), head: Head { method: "GET".to_string(), path: PATH.to_string(), headers: headers.into_iter().map(|(name, value)| (name.to_string(), value)).collect() }, relay: None, via: None };
     let (mut answers, api) = state.daemon.open(&state.client, "the Puppeteer tool", |handle| async move { execute(&handle, request).await }).await?;
     // Rule 2.
     match answers.next().await {

@@ -13,7 +13,9 @@
 //!    command, or by the proxy letting go of its stream. Nothing else
 //!    ends it.
 //! 3. **A message joins the open run**, and none joins when no run is
-//!    open: the proxy keeps it, and starts the next run on it.
+//!    open: the proxy keeps it, and starts the next run on it. A
+//!    structured decision joins the open run only where a decision
+//!    started it, and otherwise is refused the same.
 //! 4. **What is said of a run with no stream open is not lost**: the
 //!    next stream's hello states the open run in full.
 //! 5. **A run of the puppet's own that was asked for is answered when
@@ -32,6 +34,7 @@
 
 use diverge_sdk::container_proxy::inside::agent::run::request::{Message, Request};
 use diverge_sdk::provider::endpoints::containers::agents::run::server::response::AgenticLoopChunk;
+use diverge_sdk::shared::containers::structured_decisions::Decision;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -137,7 +140,7 @@ impl Runs {
                 },
             ));
         }
-        inner.run = Some(Run { told: Open { id: id.clone(), request, enqueued: Vec::new() }, out });
+        inner.run = Some(Run { told: Open { id: id.clone(), request, enqueued: Vec::new(), decisions: Vec::new() }, out });
         self.open.send_replace(true);
         Ok((id, chunks))
     }
@@ -151,6 +154,19 @@ impl Runs {
         run.told.enqueued.extend(messages.iter().cloned());
         let id = run.told.id.clone();
         inner.tell(Up::Enqueued { run: id, messages });
+        Ok(())
+    }
+
+    /// A structured decision for the open run, where a decision started
+    /// it: rule 3.
+    pub async fn decide(&self, decision: Decision) -> Result<(), Closed> {
+        let mut inner = self.inner.lock().await;
+        let Some(run) = inner.run.as_mut().filter(|run| matches!(run.told.request, Request::StructuredDecisions(_))) else {
+            return Err(Closed);
+        };
+        run.told.decisions.push(decision.clone());
+        let id = run.told.id.clone();
+        inner.tell(Up::Decided { run: id, decision });
         Ok(())
     }
 
@@ -288,6 +304,31 @@ mod tests {
             assert_eq!(said.recv().await, Some(Up::Ended { run: id.clone(), cause: Cause::End }));
             assert!(!runs.end(&id, Cause::Dropped).await);
             assert!(!*runs.watch().borrow());
+        });
+    }
+
+    #[test]
+    fn a_decision_joins_only_a_decisions_run() {
+        tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
+            let decision = |key: &str| -> Decision { serde_json::from_value(json!({ "key": key, "content": [], "questions": [{ "type": "noul", "id": "q", "instructions": [] }] })).expect("a decision") };
+            let runs = Runs::default();
+            let (_up, mut said) = runs.attach(Mode::Lazy).await;
+            assert!(matches!(said.recv().await, Some(Up::Hello { run: None, .. })));
+            // No run, and a chat run: refused.
+            assert_eq!(runs.decide(decision("d")).await, Err(Closed));
+            let (chat, _chunks) = runs.begin(Request::Chat { messages: vec![message("a")] }).await.expect("a run");
+            assert!(matches!(said.recv().await, Some(Up::Run { .. })));
+            assert_eq!(runs.decide(decision("d")).await, Err(Closed));
+            assert!(runs.end(&chat, Cause::End).await);
+            assert!(matches!(said.recv().await, Some(Up::Ended { .. })));
+            // A decision's run: it joins, is told, and a hello states it.
+            let (id, _chunks) = runs.begin(Request::StructuredDecisions(decision("d1"))).await.expect("a run");
+            assert!(matches!(said.recv().await, Some(Up::Run { .. })));
+            assert_eq!(runs.decide(decision("d2")).await, Ok(()));
+            assert_eq!(said.recv().await, Some(Up::Decided { run: id.clone(), decision: decision("d2") }));
+            let (_again, mut hello) = runs.attach(Mode::Lazy).await;
+            let Some(Up::Hello { run: Some(open), .. }) = hello.recv().await else { panic!("a hello of the run") };
+            assert_eq!(open.decisions.iter().map(|decision| decision.key.as_str()).collect::<Vec<_>>(), ["d2"]);
         });
     }
 

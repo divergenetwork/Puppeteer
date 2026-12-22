@@ -143,7 +143,7 @@ fn again(fate: &Result<Fate, String>) -> bool {
 /// notice waits for it. Rule 5.
 fn send(state: Shared, owner: Owner, notice: Notice) {
     tokio::spawn(async move {
-        let request = &Frame { agent: reference::Agent::TemplateIndex { template: owner.template.clone(), index: owner.index }, message: Message::Chat { content: vec![ContentBlock::text(text(&notice.puppets))] }, watch: None, relay: None };
+        let request = &Frame { agent: reference::Agent::TemplateIndex { template: owner.template.clone(), index: owner.index }, message: Message::Chat { content: vec![ContentBlock::text(text(&notice.puppets))] }, watch: None, relay: None, account: None, via: None };
         let fate = state.daemon.open(&state.client, "the notice", |handle| async move { execute(&handle, request).await }).await;
         if again(&fate) {
             if let Ok(pool) = state.store.pool(&state.client).await {

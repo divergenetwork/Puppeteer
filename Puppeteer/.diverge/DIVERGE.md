@@ -168,7 +168,7 @@ An agent sees each tool as `puppeteer_<name>`.
 | `send_image_content` | has a puppet produce an image |
 | `send_audio_content` | has a puppet produce audio |
 | `send_refusal` | has a puppet say text, as a refusal |
-| `send_structured_decision` | has a puppet answer the decision it was handed |
+| `send_structured_decision` | has a puppet answer a decision it was handed, by its `key`: a decision's run takes more decisions while it is open, and each is answered by its own |
 | `send_notification` | has a puppet put a note in its run |
 | `end_run` | ends the run a puppet is in |
 | `start_autonomous_run` | has an eager puppet begin a run of its own |

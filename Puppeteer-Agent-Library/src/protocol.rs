@@ -41,6 +41,7 @@
 
 use diverge_sdk::container_proxy::inside::agent::run::request::{Message, Request};
 use diverge_sdk::provider::endpoints::containers::agents::run::server::response::AgenticLoopChunk;
+use diverge_sdk::shared::containers::structured_decisions::Decision;
 use rmcp::model::{CallToolRequestParams, PaginatedRequestParams, ReadResourceRequestParams};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -70,6 +71,10 @@ pub struct Open {
     pub request: Request,
     /// Every message that joined the run after it began, in order.
     pub enqueued: Vec<Message>,
+    /// Every structured decision that joined the run after it began,
+    /// in order: a run a decision started takes more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Decision>,
 }
 
 /// Why a run is over.
@@ -118,6 +123,14 @@ pub enum Up {
         run: String,
         /// The messages, in order.
         messages: Vec<Message>,
+    },
+    /// A structured decision joined the open run, one a decision
+    /// started.
+    Decided {
+        /// The run it joined.
+        run: String,
+        /// The decision.
+        decision: Decision,
     },
     /// The run is over.
     Ended {
@@ -239,13 +252,20 @@ mod tests {
             assert_eq!(serde_json::from_value::<Up>(expected).expect("read back"), said);
         }
         // A run in full, and messages that joined it.
-        let hello = serde_json::to_value(Up::Hello { mode: Mode::Eager, run: Some(Open { id: "r".to_string(), request, enqueued: vec![message.clone()] }) }).expect("JSON");
+        let hello = serde_json::to_value(Up::Hello { mode: Mode::Eager, run: Some(Open { id: "r".to_string(), request, enqueued: vec![message.clone()], decisions: Vec::new() }) }).expect("JSON");
+        // No decisions joined, none are written.
+        assert!(hello["run"].get("decisions").is_none());
         assert_eq!(hello["run"]["request"]["type"], "chat");
         assert_eq!(hello["run"]["request"]["messages"][0]["key"], "k");
         assert_eq!(hello["run"]["enqueued"][0]["key"], "k");
         let enqueued = serde_json::to_value(Up::Enqueued { run: "r".to_string(), messages: vec![message] }).expect("JSON");
         assert_eq!(enqueued["type"], "enqueued");
         assert_eq!(enqueued["messages"][0]["content"][0]["text"], "hi");
+        // A decision that joined.
+        let decision: Decision = serde_json::from_value(json!({ "key": "d2", "content": [], "questions": [{ "type": "noul", "id": "q", "instructions": [] }] })).expect("a decision");
+        let decided = serde_json::to_value(Up::Decided { run: "r".to_string(), decision }).expect("JSON");
+        assert_eq!((decided["type"].clone(), decided["run"].clone(), decided["decision"]["key"].clone()), (json!("decided"), json!("r"), json!("d2")));
+        assert!(matches!(serde_json::from_value::<Up>(decided), Ok(Up::Decided { .. })));
     }
 
     /// What the tool says, as the puppet reads it.
