@@ -38,13 +38,13 @@ const PLACEHOLDER: &str = "sha256:0000000000000000000000000000000000000000000000
 ///
 /// Puppeteer-Agent-Eager 1.0.2. A puppet released again has another
 /// digest: it goes here, and this tool is released after it.
-pub const EAGER: &str = "sha256:2bdffa104ebf6ffa01e009dcffba7688f0d8bd54a078ae9068223f8835ce1399";
+pub const EAGER: &str = "sha256:4f7f698b1287179f275e9b4e570db2b514df8a882f36446530844883c9627f4f";
 
 /// The lazy puppet's image, by its digest: rule 1.
 ///
 /// Puppeteer-Agent-Lazy 1.0.2. A puppet released again has another
 /// digest: it goes here, and this tool is released after it.
-pub const LAZY: &str = "sha256:ad2fc4a78f9d93842dd558b5e7b24a5853b25472fe694113b8d0a3742b95a20c";
+pub const LAZY: &str = "sha256:14f0ffad25d4fb29c55e998f2b5797d34adb6a9f106aff5e98495994fc60e5d7";
 
 /// The registry the puppets' images are fetched from.
 pub const REGISTRY: &str = "registry.diverge.network";
