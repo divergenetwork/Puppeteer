@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 # The container's contract with the proxy beside it.
 diverge-sdk = { workspace = true }
-# A puppet's arguments, its mode, and how the daemon names this tool:
+# A puppet's arguments, its mode, and how the civilization names this tool:
 # what a puppet reads is what this tool writes.
 puppeteer-agent-library = { path = "../Puppeteer-Agent-Library" }
 # The program's door: `/register`, the MCP server at `/mcp`, and the

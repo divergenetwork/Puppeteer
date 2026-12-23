@@ -20,7 +20,7 @@
 //!    or where the puppet could not ask for one, that is its error:
 //!    the puppet is in no run of its own.
 //! 5. **`kill_puppet` ends a puppet's program, and deletes nothing.**
-//!    The container ends with the program, and the daemon takes it as
+//!    The container ends with the program, and the civilization takes it as
 //!    it takes any container that exited on its own: an eager puppet
 //!    is started again, and a lazy one is down until it is next handed
 //!    something. The puppet decides whether it is killed: in a run,

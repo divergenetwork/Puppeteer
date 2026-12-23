@@ -1,23 +1,23 @@
 //! The puppets this tool made, in its database.
 //!
-//! The daemon keeps the puppets themselves: each is an agent there.
+//! The civilization keeps the puppets themselves: each is an agent there.
 //! What is kept here is whose each one is:
 //!
 //! 1. **A puppet is an agent's**: the one that made it, by its
-//!    template and its number, which the daemon states of every call
+//!    template and its number, which the civilization states of every call
 //!    and no agent can forge. An agent lists and deletes its own, and
 //!    sees no other's.
-//! 2. **A puppet is known as the daemon knows it**: by its template's
+//! 2. **A puppet is known as the civilization knows it**: by its template's
 //!    id and its number among the agents of that template. It has no
 //!    name of this tool's.
-//! 3. **A row is written before the daemon is asked to make the
+//! 3. **A row is written before the civilization is asked to make the
 //!    puppet**, with the name it is made under and no number yet, and
 //!    is given its number once it is made. One with no number is not
 //!    a puppet yet, and is listed to nobody. One left so, by a
 //!    creation that died with its container, is cleaned up later: see
 //!    [`Store::abandoned`].
 //! 4. **Its arguments are kept as they were written**, so that they
-//!    are answered without asking the daemon for them.
+//!    are answered without asking the civilization for them.
 
 use diverge_sdk::container_proxy::inside::Client;
 use puppeteer_agent_library::Mode;
@@ -46,7 +46,7 @@ pub const STATEMENT: &str = "create table if not exists puppets (
 
 /// How long a puppet may be without a number before it is taken for
 /// one whose creation died with its container, in seconds. A creation
-/// is a handful of requests to the daemon.
+/// is a handful of requests to the civilization.
 const ABANDONED: f64 = 600.0;
 
 /// An agent, as a puppet is its: rule 1.
@@ -61,7 +61,7 @@ pub struct Owner {
 /// One puppet, as it is kept.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Puppet {
-    /// The name it was made under on the daemon, which no other agent
+    /// The name it was made under on the civilization, which no other agent
     /// has. No caller sees it.
     pub agent_name: String,
     /// Eager or lazy.
@@ -153,7 +153,7 @@ impl Store {
         Ok(())
     }
 
-    /// The puppet made under `agent_name` is gone from the daemon, or
+    /// The puppet made under `agent_name` is gone from the civilization, or
     /// was never made: forget it, and its queue with it.
     pub async fn forget(&self, client: &Client, agent_name: &str) -> Result<(), String> {
         forget(self.pool(client).await?, agent_name).await

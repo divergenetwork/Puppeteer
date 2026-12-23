@@ -23,7 +23,7 @@ page says how, and what the agent can then do. You make no puppet
 yourself: the tool makes each one, for the agent that asks.
 
 - **A puppet is an agent like any other** to everything else on the
-  daemon: it has tools, it is sent messages, and it is asked for
+  civilization: it has tools, it is sent messages, and it is asked for
   decisions.
 - **It does only what the agent that made it has it do**: say
   something in its run, call one of its tools, answer a decision, end

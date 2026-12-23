@@ -69,7 +69,7 @@
         ]
       },
       "Tags": {
-        "description": "Which of a kind a grant reaches, by their tags: those carrying\nevery one of `all_tags` and any one of `any_tags`. A member that\nis empty is absent, and passes everything; both empty is every one\nof the kind, which `\"any\"` says more plainly. Read as a TEST, as\nthe daemon reads a `within`: a thing passes when it passes every\nmember given. The two words are the ones every list filter of the\ndaemon's already has, so a grant here and a grant of the daemon's\nread tags the same way. No other member decodes: a `within` that\nnamed something beside its tags would otherwise read as no tags at\nall, which is everything, and a grant must never widen by being\nmisread. Naming records is the other form of a\n[`Reach`](super::Reach), and is never written with this one.",
+        "description": "Which of a kind a grant reaches, by their tags: those carrying\nevery one of `all_tags` and any one of `any_tags`. A member that\nis empty is absent, and passes everything; both empty is every one\nof the kind, which `\"any\"` says more plainly. Read as a TEST, as\nthe civilization reads a `within`: a thing passes when it passes every\nmember given. The two words are the ones every list filter of the\ncivilization's already has, so a grant here and a grant of the civilization's\nread tags the same way. No other member decodes: a `within` that\nnamed something beside its tags would otherwise read as no tags at\nall, which is everything, and a grant must never widen by being\nmisread. Naming records is the other form of a\n[`Reach`](super::Reach), and is never written with this one.",
         "type": "object",
         "properties": {
           "all_tags": {
@@ -101,7 +101,7 @@
 # Puppeteer
 
 Lets an agent make **puppets** and control them. A puppet is an agent
-with no model. To everything else on the daemon it is an agent like
+with no model. To everything else on the civilization it is an agent like
 any other: it has tools, it is sent messages, and it is asked for
 decisions. It does only what the agent that made it has it do: say
 this, call that tool, end the run.
@@ -132,7 +132,7 @@ Puppeteer may give its puppets.
 | `tools` | the Puppeteer may give a puppet |
 |---|---|
 | `"none"` | no tool |
-| `"any"` | any tool template on the daemon |
+| `"any"` | any tool template on the civilization |
 | `{"ids": ["<tool template id>", …]}` | exactly the tool templates listed |
 | `{"all_tags": ["…"]}`, `{"any_tags": ["…"]}`, or both | the tool templates that carry every one of `all_tags` and any one of `any_tags` |
 
@@ -192,7 +192,7 @@ Only an agent can call them: a puppet is the agent's that made it.
 - **A puppet takes 128 MiB of memory and 256 MiB of disk** on your
   provider, and what was asked for beyond them. An eager one takes
   them for as long as it exists.
-- **A puppet shows on the daemon as an agent** named
+- **A puppet shows on the civilization as an agent** named
   `puppet-eager-…` or `puppet-lazy-…`, tagged `puppeteer-…`. Its log
   has what it was made to say and call.
 - **A puppet's tools can be changed at any time**, in a run or out of
@@ -238,7 +238,7 @@ deleted. A puppet's queue goes when the puppet is deleted.
 | what the agent is told | why | what to do |
 |---|---|---|
 | "this Puppeteer tool is not allowed that tool template" | `tools` does not reach it | Give the agent a Puppeteer whose `tools` does |
-| "the daemon has no tool template of that id" | The tool template was never made, or the id is another daemon's | Make it, and give its id |
+| "the civilization has no tool template of that id" | The tool template was never made, or the id is another civilization's | Make it, and give its id |
 | "this Puppeteer tool's template has extra memory, extra disk, a mount or an exposure" | The template was not made plain | Make it again as above, with nothing added |
 | "a puppet is an agent's … the caller is no agent" | A person, or a tool, called it | Have the agent call it |
 | "the puppet … is in a run, and a puppet is deleted only while it is in none" | Its run is open | `end_run`, then delete |

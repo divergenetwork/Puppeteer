@@ -1,5 +1,5 @@
 //! `POST /register`: the registration, once; the one tool the puppet
-//! declares; and the one thing it asks of the daemon.
+//! declares; and the one thing it asks of the civilization.
 
 use std::sync::OnceLock;
 
@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
-use diverge_sdk::daemon::reference::{Owner, Tool};
+use diverge_sdk::civilization::reference::{Owner, Tool};
 use diverge_sdk::shared::canonical;
 use diverge_sdk::shared::containers::dependencies::Template;
 use diverge_sdk::shared::permission::{Grant, tools};
@@ -19,7 +19,7 @@ use crate::arguments::Arguments;
 use crate::state::Shared;
 use crate::stream;
 
-/// The Puppeteer tool the puppet belongs to, as the daemon names it,
+/// The Puppeteer tool the puppet belongs to, as the civilization names it,
 /// once the puppet is registered.
 static PUPPETEER: OnceLock<Tool> = OnceLock::new();
 
@@ -28,7 +28,7 @@ pub fn puppeteer() -> Option<&'static Tool> {
     PUPPETEER.get()
 }
 
-/// A tool template's id, as the daemon names the tool made from
+/// A tool template's id, as the civilization names the tool made from
 /// it: the SHA-256, in lowercase hex, of the template's canonical
 /// bytes, with its image's references left out.
 pub fn id_of(template: &Template) -> String {

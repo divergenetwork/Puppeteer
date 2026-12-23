@@ -9,7 +9,7 @@
 //! 2. **An agent has only its own.** It lists the puppets it made,
 //!    and reads and deletes those, and no other agent's are named to
 //!    it or reached by it: see [`puppets`](crate::puppets).
-//! 3. **A puppet is known as the daemon knows it**: by its `template`,
+//! 3. **A puppet is known as the civilization knows it**: by its `template`,
 //!    an id, and its `index` among the agents of that template. Two
 //!    puppets made with the same mode and extras are of one template,
 //!    whatever tools each has.
@@ -17,11 +17,11 @@
 //!    template's id, and are this tool's to put there and take away:
 //!    at the puppet's making, and at any time after, in a run or out
 //!    of one. Which tool templates it may give is its own arguments'
-//!    to say, and the daemon holds it to that.
-//! 4. **A puppet is deleted only while it is in no run.** The daemon
+//!    to say, and the civilization holds it to that.
+//! 4. **A puppet is deleted only while it is in no run.** The civilization
 //!    deletes no agent that is in one, and this tool ends none to
 //!    delete it. An eager puppet is deleted as a lazy one is: the
-//!    daemon keeps it running no longer, and stops it.
+//!    civilization keeps it running no longer, and stops it.
 
 use std::hash::{BuildHasher as _, Hasher as _};
 
@@ -42,7 +42,7 @@ pub struct Create {
     /// only while something holds it.
     pub mode: Mode,
     /// The tools the puppet is given, beside this one: each a tool
-    /// template that exists on the daemon, by its id, 64 hex digits.
+    /// template that exists on the civilization, by its id, 64 hex digits.
     /// Absent, none.
     #[serde(default)]
     pub tools: Vec<String>,
@@ -101,7 +101,7 @@ pub struct One {
     pub index: u64,
 }
 
-/// The name a puppet is made under on the daemon, where no two agents
+/// The name a puppet is made under on the civilization, where no two agents
 /// have one name: its mode, and sixteen characters no other has. No
 /// caller sees it.
 fn agent_name(mode: Mode) -> String {
@@ -113,7 +113,7 @@ fn agent_name(mode: Mode) -> String {
 /// or refused as what `what` names.
 fn id(what: &str, asked: &str) -> Result<String, String> {
     let id = asked.trim();
-    if puppet::is_id(id) { Ok(id.to_string()) } else { Err(format!("{what} is not a tool template's id: an id is 64 hex digits, lowercase, as the daemon gives one when a tool template is made")) }
+    if puppet::is_id(id) { Ok(id.to_string()) } else { Err(format!("{what} is not a tool template's id: an id is 64 hex digits, lowercase, as the civilization gives one when a tool template is made")) }
 }
 
 /// The tools asked for, read: each a tool template's id, none twice,
@@ -130,7 +130,7 @@ fn tools(asked: Vec<String>) -> Result<Vec<String>, String> {
     Ok(read)
 }
 
-/// A puppet, as `list_puppets` states it, with what the daemon says
+/// A puppet, as `list_puppets` states it, with what the civilization says
 /// of it now where it said: whether it is running and in a run, and
 /// `tools`, the tool templates its record lists, by id. And the kind
 /// of run the puppet says it is in, where it is in one.
@@ -157,7 +157,7 @@ fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>, queu
 
 /// Delete what is left of every creation that died with its
 /// container: a puppet kept with no number for longer than a creation
-/// takes. One the daemon no longer has, or never had, is forgotten;
+/// takes. One the civilization no longer has, or never had, is forgotten;
 /// one that cannot be deleted yet is left for the next time. Nothing
 /// here fails the call it is made in.
 async fn sweep(state: &Shared) {
@@ -176,7 +176,7 @@ async fn sweep(state: &Shared) {
 ///    the memory and the disk asked for beyond its own, and this tool
 ///    as the one it belongs to. One the same is used again, and one
 ///    that was deleted is made again.
-/// 2. The puppet is kept before the daemon is asked to make it, so
+/// 2. The puppet is kept before the civilization is asked to make it, so
 ///    that one half made is not lost: see
 ///    [`puppets`](crate::puppets).
 /// 3. It is made from the template, and tagged as this tool's.
@@ -233,7 +233,7 @@ pub async fn create(state: &Shared, owner: Owner, parameters: Create) -> Result<
 /// `list_puppets`: the puppets the calling agent made, as `puppets`,
 /// by `template` and by `index` in each, with `more_before` and
 /// `more_after`. Each has what is kept of it, and `running`, `in_run`
-/// and `tools`, what the daemon says of it at this moment, where it
+/// and `tools`, what the civilization says of it at this moment, where it
 /// said, and `queued`, how many things it was handed are in its
 /// queue.
 ///
@@ -255,8 +255,8 @@ pub async fn list(state: &Shared, owner: Owner, parameters: List) -> Result<Valu
     let queued = crate::queue::queued(state.store.pool(&state.client).await?, &owner).await?;
     let mut stating = Vec::with_capacity(page.len());
     for kept in &page {
-        // What the daemon says is beside what is kept, and a puppet is
-        // listed without it where the daemon did not say.
+        // What the civilization says is beside what is kept, and a puppet is
+        // listed without it where the civilization did not say.
         let found = match kept.index {
             Some(index) => puppet::get(state, puppet::named(&kept.agent_name, Some((&kept.template, index)))).await.ok().flatten(),
             None => None,
@@ -285,8 +285,8 @@ pub async fn arguments(state: &Shared, owner: Owner, parameters: One) -> Result<
 }
 
 /// The calling agent's puppet and the tool template a [`Tooling`]
-/// names, as the daemon is asked about them.
-async fn tooling(state: &Shared, owner: &Owner, parameters: &Tooling) -> Result<(diverge_sdk::daemon::reference::Agent, String), String> {
+/// names, as the civilization is asked about them.
+async fn tooling(state: &Shared, owner: &Owner, parameters: &Tooling) -> Result<(diverge_sdk::civilization::reference::Agent, String), String> {
     let tool = id("`tool`", &parameters.tool)?;
     let kept = kept(state, owner, &One { template: parameters.template.clone(), index: parameters.index }).await?;
     Ok((puppet::named(&kept.agent_name, Some((&kept.template, parameters.index))), tool))
@@ -313,14 +313,14 @@ pub async fn remove_tool(state: &Shared, owner: Owner, parameters: Tooling) -> R
 }
 
 /// `delete_puppet`: the calling agent's puppet, deleted from the
-/// daemon.
+/// civilization.
 ///
 /// The rules:
 ///
 /// 1. A puppet in a run is not deleted, and nothing is done: that is
 ///    this tool's error. It is deleted once the run has ended.
 /// 2. Otherwise it is deleted, an eager one as a lazy one. One the
-///    daemon no longer has is deleted already.
+///    civilization no longer has is deleted already.
 /// 3. The answer is `deleted`, true.
 pub async fn delete(state: &Shared, owner: Owner, parameters: One) -> Result<Value, String> {
     let kept = kept(state, &owner, &parameters).await?;
@@ -381,9 +381,9 @@ mod tests {
     }
 
     #[test]
-    fn a_puppet_is_listed_with_the_tools_the_daemon_says_it_has() {
+    fn a_puppet_is_listed_with_the_tools_the_civilization_says_it_has() {
         let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, arguments: json!({ "puppeteer": { "image": { "digest": "sha256:aa" } } }), created: 7 };
-        // Where the daemon did not say, a puppet is listed without what only it knows.
+        // Where the civilization did not say, a puppet is listed without what only it knows.
         assert_eq!(stated(&kept, None, None, 0), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "created": 7, "queued": 0 }));
         let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: true, tools: vec!["ab".repeat(32)] }), Some("chat"), 3);
         assert_eq!(told["queued"], 3);

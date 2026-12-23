@@ -2,14 +2,14 @@
 //! on it.
 //!
 //! The stream is a WebSocket on the tool's API, opened through the
-//! daemon: a request to the tool's API that asks for the upgrade, and,
+//! civilization: a request to the tool's API that asks for the upgrade, and,
 //! once the tool has answered `101`, the WebSocket spoken over that
 //! request's body, both ways. What is said on it is the
 //! [`protocol`](crate::protocol).
 //!
 //! # When it is held
 //!
-//! A scope a program holds open on the daemon keeps its container
+//! A scope a program holds open on the civilization keeps its container
 //! running, so holding the stream is staying up:
 //!
 //! - **The eager puppet holds it always**, from its registration. Lost,
@@ -27,14 +27,14 @@
 //! A puppet that was killed ends its program when the stream it was
 //! killed on ends, with the status [`KILLED`]: see
 //! [`protocol`](crate::protocol), rule 7. The program is the
-//! container's own, so the container ends with it, and the daemon
+//! container's own, so the container ends with it, and the civilization
 //! takes that as it takes any container that exits on its own.
 
 use std::time::Duration;
 
-use diverge_sdk::daemon::endpoints::tools::api::client::execute::execute;
-use diverge_sdk::daemon::endpoints::tools::api::client::request::Frame as Request;
-use diverge_sdk::daemon::endpoints::tools::api::server::response::Frame as Answer;
+use diverge_sdk::civilization::endpoints::tools::api::client::execute::execute;
+use diverge_sdk::civilization::endpoints::tools::api::client::request::Frame as Request;
+use diverge_sdk::civilization::endpoints::tools::api::server::response::Frame as Answer;
 use diverge_sdk::shared::containers::api::request::Head;
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::Value;
@@ -103,19 +103,19 @@ pub async fn keep(state: Shared) {
 /// 3. After it, what the WebSocket writes is the request's body, and
 ///    what the tool's answer carries is what the WebSocket reads.
 /// 4. The WebSocket dropped ends the request and cancels it, so the
-///    scope is not left open on the daemon.
+///    scope is not left open on the civilization.
 async fn dial(state: &Shared) -> Result<WebSocketStream<DuplexStream>, String> {
     let puppeteer = register::puppeteer().ok_or("the puppet is not registered")?;
     // Rule 1.
     let headers = [("connection", "upgrade".to_string()), ("upgrade", "websocket".to_string()), ("sec-websocket-version", "13".to_string()), ("sec-websocket-key", generate_key())];
     let request = &Request { tool: puppeteer.clone(), head: Head { method: "GET".to_string(), path: PATH.to_string(), headers: headers.into_iter().map(|(name, value)| (name.to_string(), value)).collect() }, relay: None };
-    let (mut answers, api) = state.daemon.open(&state.client, "the Puppeteer tool", |handle| async move { execute(&handle, request).await }).await?;
+    let (mut answers, api) = state.civilization.open(&state.client, "the Puppeteer tool", |handle| async move { execute(&handle, request).await }).await?;
     // Rule 2.
     match answers.next().await {
         Some(Ok(Answer::Head(head))) if head.status == 101 => {}
         Some(Ok(Answer::Head(head))) => return Err(format!("the tool answered {}", head.status)),
-        Some(Ok(Answer::NotFound)) => return Err("the daemon finds no Puppeteer tool of this puppet's".to_string()),
-        Some(Ok(Answer::Forbidden)) => return Err("the daemon does not let the puppet reach its Puppeteer tool".to_string()),
+        Some(Ok(Answer::NotFound)) => return Err("the civilization finds no Puppeteer tool of this puppet's".to_string()),
+        Some(Ok(Answer::Forbidden)) => return Err("the civilization does not let the puppet reach its Puppeteer tool".to_string()),
         Some(Ok(Answer::NoApi)) => return Err("the tool's image declares no API".to_string()),
         Some(Ok(Answer::Error(error))) => return Err(error.0.to_string()),
         Some(Ok(Answer::Body(_))) => return Err("the tool answered a body before a head".to_string()),

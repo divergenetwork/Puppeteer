@@ -27,7 +27,7 @@ pub struct Arguments {
 /// How far over tool templates a Puppeteer reaches: none of them, all
 /// of them, the ones listed, or the ones the tags let through.
 //
-// It is the daemon's own reach over tool templates, with two changes.
+// It is the civilization's own reach over tool templates, with two changes.
 // `none` is a word here, since a grant that reaches nothing is simply
 // not asked for. And `attached` is not: in a tool's hands it reaches
 // nothing, so it would say `none` under another name.
@@ -55,7 +55,7 @@ pub enum Word {
 
 impl Allowed {
     /// Why this is refused, where it is. Tags that name no tag are: the
-    /// daemon reads them as every tool template there is, and nothing
+    /// civilization reads them as every tool template there is, and nothing
     /// is ever allowed by what was left out. `"any"` says that.
     pub fn refused(&self) -> Option<&'static str> {
         match self {
@@ -64,7 +64,7 @@ impl Allowed {
         }
     }
 
-    /// The daemon's reach this is, or `None` where it reaches nothing
+    /// The civilization's reach this is, or `None` where it reaches nothing
     /// and no grant is asked for.
     pub fn within(&self) -> Option<Within> {
         match self {
@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(read(json!({ "tools": "any" })).expect("any"), Some(Within::Any));
         assert_eq!(read(json!({ "tools": { "ids": ["ab"] } })).expect("a list"), Some(Within::Listed(Listed { ids: vec!["ab".to_string()] })));
         assert_eq!(read(json!({ "tools": { "all_tags": ["safe"] } })).expect("tags"), Some(Within::Only(Tags { all_tags: vec!["safe".to_string()], any_tags: Vec::new() })));
-        // Nothing is allowed by omission, a word that is neither is refused, and so is the daemon's `attached`, which reaches nothing here.
+        // Nothing is allowed by omission, a word that is neither is refused, and so is the civilization's `attached`, which reaches nothing here.
         for refused in [json!({}), json!({ "tools": "all" }), json!({ "tools": "attached" }), json!({ "tools": "any", "anything": 1 })] {
             assert!(read(refused.clone()).is_err(), "{refused}");
         }

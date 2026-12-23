@@ -3,7 +3,7 @@
 //! The puppet opens a WebSocket on the tool's API, at [`PATH`]. Every
 //! message is text: one JSON object with a `type`. What the puppet
 //! says is an [`Up`]; what the tool says is a [`Down`]. The tool knows
-//! which puppet it is from the caller the daemon stamps on the
+//! which puppet it is from the caller the civilization stamps on the
 //! request, so nothing here says who is speaking.
 //!
 //! The rules:

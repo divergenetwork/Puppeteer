@@ -8,7 +8,7 @@
 //!
 //! The rules:
 //!
-//! 1. **Only a puppet this tool made opens one.** The daemon states
+//! 1. **Only a puppet this tool made opens one.** The civilization states
 //!    who is calling, in a header no caller writes: an agent, by its
 //!    template and its number. One this tool keeps no puppet by is
 //!    refused.

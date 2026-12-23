@@ -25,7 +25,7 @@
 //! the puppet opens on the tool's API.
 
 mod arguments;
-mod daemon;
+mod civilization;
 mod mcp;
 pub mod protocol;
 mod register;

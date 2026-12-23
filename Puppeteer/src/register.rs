@@ -1,5 +1,5 @@
 //! `POST /register`: the registration, once, and what the tool asks of
-//! the daemon.
+//! the civilization.
 
 use std::sync::OnceLock;
 
@@ -7,7 +7,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use diverge_sdk::container_proxy::inside::register::request::Request;
 use diverge_sdk::container_proxy::inside::register::response::Response;
-use diverge_sdk::daemon::key::Owner;
+use diverge_sdk::civilization::key::Owner;
 use diverge_sdk::shared::containers::dependencies::Template;
 use diverge_sdk::shared::containers::request::Which;
 use diverge_sdk::shared::permission::{self, Grant, Tagging, Tags, agents, agents_templates, tools_templates};
@@ -81,7 +81,7 @@ pub fn own() -> Result<Template, String> {
     Ok(template)
 }
 
-/// What the tool asks of the daemon, and nothing else. A container
+/// What the tool asks of the civilization, and nothing else. A container
 /// has no leave over what it made by having made it, so every puppet
 /// this tool makes it tags, and it asks for leave over what carries
 /// its tag:
@@ -126,7 +126,7 @@ fn permissions(tag: String, tools: Option<tools_templates::Within>) -> Vec<Grant
 ///    tools.
 ///
 /// Nothing of the proxy's is touched here: the database and the
-/// daemon are reached on first use.
+/// civilization are reached on first use.
 pub async fn register(Json(request): Json<Request>) -> Result<(StatusCode, Json<Response>), (StatusCode, Json<Value>)> {
     // Rule 1.
     let arguments = serde_json::from_value::<Arguments>(request.arguments.clone()).map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "kind": "arguments", "error": error.to_string() }))))?;

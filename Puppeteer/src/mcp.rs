@@ -47,15 +47,15 @@ pub fn all() -> Vec<Tool> {
     vec![
         tool::<tools::Create>(
             "create_puppet",
-            "Make a puppet for the agent that calls this: an agent with no model, which does nothing of its own and only what the agent that made it has it do, through this tool. To everything else on the daemon it is an agent like any other: it is served tools, sent messages and asked for decisions. \
+            "Make a puppet for the agent that calls this: an agent with no model, which does nothing of its own and only what the agent that made it has it do, through this tool. To everything else on the civilization it is an agent like any other: it is served tools, sent messages and asked for decisions. \
              `mode` is required, and is how it is kept running: `eager`, always, so that it is reached at any time and may begin a run of its own; or `lazy`, only while something holds it, as when it is sent a message, so that it is reached only during a run. \
-             `tools` is the tools it is given, beside this one: each a tool template that exists on the daemon, by its id, 64 hex digits. This tool gives only the tool templates it is itself allowed, and one it is not allowed, or that does not exist, is this tool's error, and no puppet is made. `add_tool` and `remove_tool` change a puppet's tools afterwards. A puppet has 128 MiB of memory and 256 MiB of disk: `extra_memory` and `extra_disk` are bytes beyond those, 0 where absent, and cannot be changed afterwards. \
-             Answers `template` and `index`, which together name the puppet to every tool here, as they name it on the daemon: the template is an id, and the index counts the agents of that template. Two puppets made with the same mode and extras are of one template, whatever tools each has; made with any of those different, they are of two. It answers also `mode`; `memory` and `disk`, what the puppet has in all, in bytes; and `tools`, the tool templates it was given.",
+             `tools` is the tools it is given, beside this one: each a tool template that exists on the civilization, by its id, 64 hex digits. This tool gives only the tool templates it is itself allowed, and one it is not allowed, or that does not exist, is this tool's error, and no puppet is made. `add_tool` and `remove_tool` change a puppet's tools afterwards. A puppet has 128 MiB of memory and 256 MiB of disk: `extra_memory` and `extra_disk` are bytes beyond those, 0 where absent, and cannot be changed afterwards. \
+             Answers `template` and `index`, which together name the puppet to every tool here, as they name it on the civilization: the template is an id, and the index counts the agents of that template. Two puppets made with the same mode and extras are of one template, whatever tools each has; made with any of those different, they are of two. It answers also `mode`; `memory` and `disk`, what the puppet has in all, in bytes; and `tools`, the tool templates it was given.",
         ),
         tool::<tools::List>(
             "list_puppets",
             "The puppets the calling agent made, and no other agent's, as `puppets`, by `template` and by `index` in each: each with `template` and `index`, which together name it; `mode`, `eager` or `lazy`; `memory` and `disk`, in bytes; `created`; and `queued`, how many things it was handed are in its queue, for `read_messages` to read. \
-             Each has also what the daemon says of it at this moment, where it said: `running`, whether its container is up; `in_run`, whether it is in a run; and `tools`, the tool templates it was given, by id, beside this tool. A puppet is deleted only while `in_run` is false. Where the puppet itself says it is in a run, over its stream to this tool, `run` is the kind of run: `chat`, `structured_decisions` or `autonomous`. \
+             Each has also what the civilization says of it at this moment, where it said: `running`, whether its container is up; `in_run`, whether it is in a run; and `tools`, the tool templates it was given, by id, beside this tool. A puppet is deleted only while `in_run` is false. Where the puppet itself says it is in a run, over its stream to this tool, `run` is the kind of run: `chat`, `structured_decisions` or `autonomous`. \
              `template` lists only the puppets of that template. `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again, with `template`, and `after` the last `index` answered. `before` asks for the page that ends just before one. `after` and `before` are taken only with `template`.",
         ),
         tool::<tools::One>(
@@ -64,8 +64,8 @@ pub fn all() -> Vec<Tool> {
         ),
         tool::<tools::Tooling>(
             "add_tool",
-            "Give a puppet the calling agent made a tool: `tool`, a tool template that exists on the daemon, by its id, 64 hex digits. `template` and `index` name the puppet, as `list_puppets` gives them. The puppet has the tool from then on, in a run or out of one: where it is running it is served the tool at once, and `list_tools` shows it. A tool it has already is left as it is. \
-             This tool gives only the tool templates it is itself allowed: one it is not allowed, and one the daemon has no template of, are this tool's error, and nothing is done. Answers `added`, true.",
+            "Give a puppet the calling agent made a tool: `tool`, a tool template that exists on the civilization, by its id, 64 hex digits. `template` and `index` name the puppet, as `list_puppets` gives them. The puppet has the tool from then on, in a run or out of one: where it is running it is served the tool at once, and `list_tools` shows it. A tool it has already is left as it is. \
+             This tool gives only the tool templates it is itself allowed: one it is not allowed, and one the civilization has no template of, are this tool's error, and nothing is done. Answers `added`, true.",
         ),
         tool::<tools::Tooling>(
             "remove_tool",
@@ -74,7 +74,7 @@ pub fn all() -> Vec<Tool> {
         ),
         tool::<tools::One>(
             "delete_puppet",
-            "Delete a puppet the calling agent made, by its `template` and `index` as `list_puppets` gives them: its container is stopped, an eager one's as a lazy one's, and it is gone from the daemon, with any tool that was its alone. It cannot be undone. \
+            "Delete a puppet the calling agent made, by its `template` and `index` as `list_puppets` gives them: its container is stopped, an eager one's as a lazy one's, and it is gone from the civilization, with any tool that was its alone. It cannot be undone. \
              A puppet is deleted only while it is in no run: one that is in a run is this tool's error, and nothing is done. Answers `deleted`, true.",
         ),
         tool::<commands::Listing>(
@@ -136,7 +136,7 @@ pub fn all() -> Vec<Tool> {
         ),
         tool::<runs::Kill>(
             "kill_puppet",
-            "Kill a puppet the calling agent made: its program ends where it stands, and its container with it, as an agent's that crashed. `template` and `index` name the puppet, as `list_puppets` gives them. It is not deleted: the daemon takes it as any agent whose container exited on its own, so an eager puppet is started again, new and in no run, and a lazy one stays down until it is next handed something. \
+            "Kill a puppet the calling agent made: its program ends where it stands, and its container with it, as an agent's that crashed. `template` and `index` name the puppet, as `list_puppets` gives them. It is not deleted: the civilization takes it as any agent whose container exited on its own, so an eager puppet is started again, new and in no run, and a lazy one stays down until it is next handed something. \
              A puppet that is in a run is killed only with `notification`, any JSON, which it says in that run as a fatal notification, the run's last word, for whoever reads its log; one killed in a run without it is this tool's error, and the puppet lives. A puppet that is in no run is killed only without `notification`; one killed in no run with it is this tool's error, and the puppet lives. \
              A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run. Answers `killed`, true, once the puppet has said it is dying.",
         ),
@@ -157,7 +157,7 @@ pub fn all() -> Vec<Tool> {
     ]
 }
 
-/// Call the tool `name` with `arguments`. `meta` is what the daemon
+/// Call the tool `name` with `arguments`. `meta` is what the civilization
 /// stamped the call with, which says who is calling: a puppet is the
 /// calling agent's. A tool's own failure is its error result, for the
 /// agent to read.

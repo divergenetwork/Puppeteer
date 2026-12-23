@@ -30,9 +30,9 @@
 //! 4. **A mute lasts at most [`LONGEST`] seconds**, from when it is
 //!    asked for. One asked for during a mute takes its place: the mute
 //!    ends when the newer says.
-//! 5. **A notice that could not be asked of the daemon, or that the
-//!    daemon failed to deliver, is sent again**, no sooner than rule 1
-//!    lets. One the daemon refuses, because the agent takes no message
+//! 5. **A notice that could not be asked of the civilization, or that the
+//!    civilization failed to deliver, is sent again**, no sooner than rule 1
+//!    lets. One the civilization refuses, because the agent takes no message
 //!    or this tool may send it none, is sent no more: the next thing
 //!    to come is told as rule 2 says.
 //! 6. **The clock runs while the tool does, and no longer.** The
@@ -47,10 +47,10 @@
 
 use std::time::Duration;
 
-use diverge_sdk::daemon::endpoints::agents::message::client::execute::execute;
-use diverge_sdk::daemon::endpoints::agents::message::client::request::{Frame, Message, Recipient};
-use diverge_sdk::daemon::endpoints::agents::message::server::response::Frame as Fate;
-use diverge_sdk::daemon::reference;
+use diverge_sdk::civilization::endpoints::agents::message::client::execute::execute;
+use diverge_sdk::civilization::endpoints::agents::message::client::request::{Frame, Message, Recipient};
+use diverge_sdk::civilization::endpoints::agents::message::server::response::Frame as Fate;
+use diverge_sdk::civilization::reference;
 use rmcp::model::ContentBlock;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -138,13 +138,13 @@ fn again(fate: &Result<Fate, String>) -> bool {
 }
 
 /// Send `owner` the notice `notice`, on a task of its own: the
-/// daemon's answer comes only when the agent's program has the
+/// civilization's answer comes only when the agent's program has the
 /// message, which may be a whole start away, and no other agent's
 /// notice waits for it. Rule 5.
 fn send(state: Shared, owner: Owner, notice: Notice) {
     tokio::spawn(async move {
         let request = &Frame { agent: Recipient::Here(reference::Agent::TemplateIndex { template: owner.template.clone(), index: owner.index }), message: Message::Chat { content: vec![ContentBlock::text(text(&notice.puppets))] }, watch: None, relay: None, account: None };
-        let fate = state.daemon.open(&state.client, "the notice", |handle| async move { execute(&handle, request).await }).await;
+        let fate = state.civilization.open(&state.client, "the notice", |handle| async move { execute(&handle, request).await }).await;
         if again(&fate) {
             if let Ok(pool) = state.store.pool(&state.client).await {
                 let _ = queue::untell(pool, &owner, &notice).await;
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_notice_is_sent_again_only_where_it_was_not_delivered_and_not_refused() {
-        assert!(again(&Err("the daemon could not be reached".to_string())));
+        assert!(again(&Err("the civilization could not be reached".to_string())));
         assert!(!again(&Ok(Fate::Delivered)));
         assert!(!again(&Ok(Fate::Forbidden)));
         assert!(!again(&Ok(Fate::NoChat)));

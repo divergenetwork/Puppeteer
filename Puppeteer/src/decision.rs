@@ -1,6 +1,6 @@
 //! A structured decision's answers, held to its questions.
 //!
-//! The daemon takes whatever an agent answers a decision with: it
+//! The civilization takes whatever an agent answers a decision with: it
 //! keeps probabilities that do not sum to one, a key that is no
 //! option's, and more or fewer than a question has levels. A puppet
 //! answers a decision only with what is an answer to it, so the

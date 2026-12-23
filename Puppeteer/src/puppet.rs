@@ -1,8 +1,8 @@
-//! A puppet, as the daemon has it: the template it is made from, and
-//! each thing asked of the daemon about one.
+//! A puppet, as the civilization has it: the template it is made from, and
+//! each thing asked of the civilization about one.
 //!
 //! A puppet is an agent of one of the two puppet images. This tool
-//! makes it and deletes it again, through the daemon, as itself.
+//! makes it and deletes it again, through the civilization, as itself.
 //!
 //! The rules:
 //!
@@ -15,16 +15,16 @@
 //!    this tool puts on its record, and takes off it: see [`give`] and
 //!    [`take`].
 //! 3. **A puppet has no volume and no mount.**
-//! 4. **Every puppet this tool makes carries its tag**, and the daemon
+//! 4. **Every puppet this tool makes carries its tag**, and the civilization
 //!    lets this tool act on what carries it and on nothing else: see
 //!    [`register`](crate::register).
 
-use diverge_sdk::daemon::create::Inner;
-use diverge_sdk::daemon::endpoints::agents;
-use diverge_sdk::daemon::endpoints::agents::create::client::request::{Image, Reference};
-use diverge_sdk::daemon::endpoints::agents::templates::{AgentType, Template};
-use diverge_sdk::daemon::patch::Operation;
-use diverge_sdk::daemon::reference;
+use diverge_sdk::civilization::create::Inner;
+use diverge_sdk::civilization::endpoints::agents;
+use diverge_sdk::civilization::endpoints::agents::create::client::request::{Image, Reference};
+use diverge_sdk::civilization::endpoints::agents::templates::{AgentType, Template};
+use diverge_sdk::civilization::patch::Operation;
+use diverge_sdk::civilization::reference;
 use diverge_sdk::shared::containers::dependencies::Template as Tool;
 use puppeteer_agent_library::{Arguments, Mode};
 
@@ -115,9 +115,9 @@ pub async fn make_template(state: &Shared, template: Template) -> Result<String,
     use agents::templates::create::client::request::Frame as Request;
     use agents::templates::create::server::response::Frame as Answer;
     let request = &Request { template, relay: None };
-    match state.daemon.open(&state.client, "the puppet's template", |handle| async move { execute(&handle, request).await }).await? {
+    match state.civilization.open(&state.client, "the puppet's template", |handle| async move { execute(&handle, request).await }).await? {
         Answer::Created(id) | Answer::Exists(id) => Ok(id),
-        Answer::Forbidden => Err("the daemon does not let this tool make an agent template".to_string()),
+        Answer::Forbidden => Err("the civilization does not let this tool make an agent template".to_string()),
         Answer::Error(error) => Err(format!("the puppet's template could not be made: {}", error.0)),
     }
 }
@@ -125,7 +125,7 @@ pub async fn make_template(state: &Shared, template: Template) -> Result<String,
 /// A puppet that was not made whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unmade {
-    /// Whether the daemon has an agent of it all the same: one made,
+    /// Whether the civilization has an agent of it all the same: one made,
     /// and then not tagged or not found.
     pub left: bool,
     /// Why.
@@ -133,10 +133,10 @@ pub struct Unmade {
 }
 
 /// Make a puppet from the template `template`, with the name
-/// `agent_name`, which no agent on the daemon has; tag it `tag`; and
+/// `agent_name`, which no agent on the civilization has; tag it `tag`; and
 /// answer its number among the agents of that template.
 ///
-/// The daemon answers an agent made with nothing of it, so it is made
+/// The civilization answers an agent made with nothing of it, so it is made
 /// with a name and then asked for by that name. It is tagged before it
 /// is asked for: this tool may ask only for what carries its tag.
 pub async fn make(state: &Shared, template: &str, agent_name: &str, tag: &str) -> Result<u64, Unmade> {
@@ -145,20 +145,20 @@ pub async fn make(state: &Shared, template: &str, agent_name: &str, tag: &str) -
     use agents::create::client::request::Frame as Request;
     use agents::create::server::response::Frame as Answer;
     let request = &Request { inner: Inner { template: template.to_string(), provider: None, volume_mounts: Vec::new(), fuse_file_mounts: Vec::new(), fuse_directory_mounts: Vec::new() }, name: Some(agent_name.to_string()), relay: None };
-    match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(unmade(false))? {
+    match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(unmade(false))? {
         Answer::Created => {}
-        Answer::InUse => return Err(unmade(false)(format!("an agent on the daemon is named {agent_name} already"))),
-        Answer::Forbidden => return Err(unmade(false)("the daemon does not let this tool make an agent".to_string())),
+        Answer::InUse => return Err(unmade(false)(format!("an agent on the civilization is named {agent_name} already"))),
+        Answer::Forbidden => return Err(unmade(false)("the civilization does not let this tool make an agent".to_string())),
         Answer::Error(error) => return Err(unmade(false)(format!("the puppet could not be made: {}", error.0))),
     }
     use agents::tag::client::execute::execute as tagging;
     use agents::tag::client::request::Frame as Tag;
     use agents::tag::server::response::Frame as Tagged;
     let request = &Tag { agent: named(agent_name, None), tags: vec![tag.to_string()], relay: None };
-    match state.daemon.open(&state.client, "the puppet", |handle| async move { tagging(&handle, request).await }).await.map_err(unmade(true))? {
+    match state.civilization.open(&state.client, "the puppet", |handle| async move { tagging(&handle, request).await }).await.map_err(unmade(true))? {
         Tagged::Tagged => {}
         Tagged::NotFound => return Err(unmade(false)("the puppet was made, and is gone".to_string())),
-        Tagged::Forbidden => return Err(unmade(true)("the daemon does not let this tool tag the puppet it made".to_string())),
+        Tagged::Forbidden => return Err(unmade(true)("the civilization does not let this tool tag the puppet it made".to_string())),
         Tagged::Error(error) => return Err(unmade(true)(format!("the puppet could not be tagged: {}", error.0))),
     }
     match get(state, named(agent_name, None)).await.map_err(unmade(true))? {
@@ -167,7 +167,7 @@ pub async fn make(state: &Shared, template: &str, agent_name: &str, tag: &str) -
     }
 }
 
-/// What the daemon says of a puppet now.
+/// What the civilization says of a puppet now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     /// Its number among the agents of its template.
@@ -181,18 +181,18 @@ pub struct Found {
     pub tools: Vec<String>,
 }
 
-/// The puppet `agent`, as the daemon has it now, or `None` where it
+/// The puppet `agent`, as the civilization has it now, or `None` where it
 /// has none.
 pub async fn get(state: &Shared, agent: reference::Agent) -> Result<Option<Found>, String> {
     use agents::get::client::execute::execute;
     use agents::get::client::request::Frame as Request;
     use agents::get::server::response::Frame as Answer;
     let request = &Request { agent, relay: None };
-    match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
+    match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
         // An agent deleted, still held elsewhere, is no puppet.
         Answer::Found(item) => Ok(item.agent().map(|found| Found { index: found.index, running: found.deployed, in_run: found.active, tools: found.tools.keys().cloned().collect() })),
         Answer::NotFound => Ok(None),
-        Answer::Forbidden => Err("the daemon does not let this tool read the puppet".to_string()),
+        Answer::Forbidden => Err("the civilization does not let this tool read the puppet".to_string()),
         Answer::Error(error) => Err(format!("the puppet could not be read: {}", error.0)),
     }
 }
@@ -209,16 +209,16 @@ pub fn is_id(id: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
     /// The puppet has a call or a read into that tool unanswered: the
-    /// daemon takes no tool from an agent in the middle of one.
+    /// civilization takes no tool from an agent in the middle of one.
     Active,
-    /// The daemon does not let this tool do it: the tool template is
+    /// The civilization does not let this tool do it: the tool template is
     /// not one its arguments allow.
     Forbidden,
-    /// The daemon has no tool template of that id.
+    /// The civilization has no tool template of that id.
     NoTemplate,
-    /// The daemon has no such puppet.
+    /// The civilization has no such puppet.
     NoPuppet,
-    /// Anything else, in the daemon's words.
+    /// Anything else, in the civilization's words.
     Failed(String),
 }
 
@@ -227,15 +227,15 @@ impl std::fmt::Display for Refused {
         match self {
             Refused::Active => f.write_str("the puppet has a call or a read into that tool unanswered: it is taken once that is answered"),
             Refused::Forbidden => f.write_str("this Puppeteer tool is not allowed that tool template: its own `tools` argument says which it may give its puppets"),
-            Refused::NoTemplate => f.write_str("the daemon has no tool template of that id: a tool template is made before it is given"),
-            Refused::NoPuppet => f.write_str("the daemon has no such puppet any more"),
+            Refused::NoTemplate => f.write_str("the civilization has no tool template of that id: a tool template is made before it is given"),
+            Refused::NoPuppet => f.write_str("the civilization has no such puppet any more"),
             Refused::Failed(why) => f.write_str(why),
         }
     }
 }
 
 /// One change to the tools the puppet `agent`'s record lists, of the
-/// tool template `id`, which reads as one: see [`is_id`]. The daemon
+/// tool template `id`, which reads as one: see [`is_id`]. The civilization
 /// judges it by this tool's leave to give and take tools, and by
 /// nothing else, so a puppet is changed in or out of a run alike.
 async fn listed(state: &Shared, agent: reference::Agent, id: &str, operation: Operation) -> Result<(), Refused> {
@@ -243,19 +243,19 @@ async fn listed(state: &Shared, agent: reference::Agent, id: &str, operation: Op
     use agents::edit::client::request::Frame as Request;
     use agents::edit::server::response::{Frame as Answer, ToolRefusal};
     let request = &Request { agent, patch: vec![operation], relay: None };
-    match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(Refused::Failed)? {
+    match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(Refused::Failed)? {
         Answer::Edited => Ok(()),
         Answer::PartlyEdited { failed } => Err(match failed.into_iter().find(|failure| failure.template == id).map(|failure| failure.reason) {
             Some(ToolRefusal::Active) => Refused::Active,
             Some(ToolRefusal::Forbidden) => Refused::Forbidden,
             Some(ToolRefusal::NotFound) => Refused::NoTemplate,
             Some(ToolRefusal::Error(error)) => Refused::Failed(error.0.to_string()),
-            None => Refused::Failed("the daemon did not say what came of it".to_string()),
+            None => Refused::Failed("the civilization did not say what came of it".to_string()),
         }),
         Answer::NotFound => Err(Refused::NoPuppet),
         Answer::Forbidden => Err(Refused::Forbidden),
         Answer::Active => Err(Refused::Active),
-        Answer::InUse => Err(Refused::Failed("the daemon says a name is taken, and no name was given".to_string())),
+        Answer::InUse => Err(Refused::Failed("the civilization says a name is taken, and no name was given".to_string())),
         Answer::Error(error) => Err(Refused::Failed(error.0.to_string())),
     }
 }
@@ -283,7 +283,7 @@ pub enum Deleted {
     /// The puppet is gone: deleted now, or not there to delete.
     Gone,
     /// It is in a run, or a tool that would go with it is in the
-    /// middle of a call: the daemon deletes no agent that is, and
+    /// middle of a call: the civilization deletes no agent that is, and
     /// nothing was done.
     Active,
 }
@@ -295,10 +295,10 @@ pub async fn delete(state: &Shared, agent: reference::Agent) -> Result<Deleted, 
     use agents::delete::client::request::Frame as Request;
     use agents::delete::server::response::Frame as Answer;
     let request = &Request { agent, relay: None };
-    match state.daemon.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
+    match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
         Answer::Deleted | Answer::NotFound => Ok(Deleted::Gone),
         Answer::Active => Ok(Deleted::Active),
-        Answer::Forbidden => Err("the daemon does not let this tool delete the puppet".to_string()),
+        Answer::Forbidden => Err("the civilization does not let this tool delete the puppet".to_string()),
         Answer::Error(error) => Err(format!("the puppet could not be deleted: {}", error.0)),
     }
 }

@@ -33,14 +33,14 @@
 //! # Nothing of the proxy's before it is needed
 //!
 //! The proxy may not be up until a request comes. So nothing here
-//! touches it at registration: the database and the daemon are reached
+//! touches it at registration: the database and the civilization are reached
 //! on first use, and the clock reaches neither before the tool is
 //! registered.
 
 mod arguments;
 mod caller;
 mod commands;
-mod daemon;
+mod civilization;
 mod decision;
 mod link;
 mod mcp;
