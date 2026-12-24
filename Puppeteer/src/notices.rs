@@ -48,7 +48,7 @@
 use std::time::Duration;
 
 use diverge_sdk::civilization::endpoints::agents::message::client::execute::execute;
-use diverge_sdk::civilization::endpoints::agents::message::client::request::{Frame, Message, Recipient};
+use diverge_sdk::civilization::endpoints::agents::message::client::request::{Frame, Message};
 use diverge_sdk::civilization::endpoints::agents::message::server::response::Frame as Fate;
 use diverge_sdk::civilization::reference;
 use rmcp::model::ContentBlock;
@@ -143,7 +143,7 @@ fn again(fate: &Result<Fate, String>) -> bool {
 /// notice waits for it. Rule 5.
 fn send(state: Shared, owner: Owner, notice: Notice) {
     tokio::spawn(async move {
-        let request = &Frame { agent: Recipient::Here(reference::Agent::TemplateIndex { template: owner.template.clone(), index: owner.index }), message: Message::Chat { content: vec![ContentBlock::text(text(&notice.puppets))] }, watch: None, relay: None, account: None };
+        let request = &Frame { agent: reference::Agent::TemplateIndex { template: owner.template.clone(), index: owner.index }, message: Message::Chat { content: vec![ContentBlock::text(text(&notice.puppets))] }, watch: None, relay: None };
         let fate = state.civilization.open(&state.client, "the notice", |handle| async move { execute(&handle, request).await }).await;
         if again(&fate) {
             if let Ok(pool) = state.store.pool(&state.client).await {

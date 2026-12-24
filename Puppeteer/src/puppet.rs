@@ -189,8 +189,7 @@ pub async fn get(state: &Shared, agent: reference::Agent) -> Result<Option<Found
     use agents::get::server::response::Frame as Answer;
     let request = &Request { agent, relay: None };
     match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
-        // An agent deleted, still held elsewhere, is no puppet.
-        Answer::Found(item) => Ok(item.agent().map(|found| Found { index: found.index, running: found.deployed, in_run: found.active, tools: found.tools.keys().cloned().collect() })),
+        Answer::Found(found) => Ok(Some(Found { index: found.index, running: found.deployed, in_run: found.active, tools: found.tools.keys().cloned().collect() })),
         Answer::NotFound => Ok(None),
         Answer::Forbidden => Err("the civilization does not let this tool read the puppet".to_string()),
         Answer::Error(error) => Err(format!("the puppet could not be read: {}", error.0)),
