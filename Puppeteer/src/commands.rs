@@ -42,9 +42,9 @@ use crate::state::Shared;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Listing {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// Where the page asked for begins: the `nextCursor` of the
     /// answer before it. Absent, the first page.
@@ -56,9 +56,9 @@ pub struct Listing {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Calling {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// The tool to call, by the name the puppet is served it under, as
     /// `list_tools` gives it.
@@ -72,9 +72,9 @@ pub struct Calling {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reading {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// The resource to read, by its URI, as `list_resources` gives it.
     pub uri: String,
@@ -84,7 +84,7 @@ pub struct Reading {
 pub(crate) async fn reached(state: &Shared, owner: &Owner, template: &str, index: u64) -> Result<Arc<Link>, String> {
     let template = template.trim();
     let kept = state.store.one(&state.client, owner, template, index).await?.ok_or_else(|| format!("this agent has no puppet {index} of the template {template}: `list_puppets` lists the ones it has"))?;
-    state.links.of(&(kept.template.clone(), index)).ok_or_else(|| {
+    state.links.of(&(kept.template.clone(), index)).await.ok_or_else(|| {
         format!("the puppet {index} of the template {template} has no stream open to this tool, so nothing can be asked of it: a lazy puppet is reached only while it is in a run, and an eager one once it has started")
     })
 }
@@ -165,7 +165,7 @@ pub async fn call_tool(state: &Shared, owner: Owner, parameters: Calling) -> Res
 /// [`call_tool`], of the puppet whose stream is `link`.
 async fn call(link: &Link, parameters: Calling) -> Result<Value, String> {
     // Rule 1.
-    let Some(run) = link.run() else {
+    let Some(run) = link.run().await else {
         return Err(format!("the puppet {} of the template {} is in no run, and a puppet calls a tool only in one: nothing was called", parameters.index, parameters.template.trim()));
     };
     let (call, name) = (call_id(), parameters.name);
@@ -240,23 +240,23 @@ mod tests {
             let (link, mut commands) = Link::new();
             let calling = || serde_json::from_value::<Calling>(json!({ "template": "t", "index": 0, "name": "memory_remember", "arguments": { "text": "hi" } })).expect("a call");
             // In no run, nothing is called, and nothing is sent.
-            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string());
+            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string()).await;
             assert!(call(&link, calling()).await.is_err_and(|why| why.contains("is in no run")));
             assert!(commands.try_recv().is_err());
             // In a run: the call is said, then made, then its response said.
-            link.heard(&json!({ "type": "run", "id": "r", "request": { "type": "autonomous" } }).to_string());
+            link.heard(&json!({ "type": "run", "id": "r", "request": { "type": "autonomous" } }).to_string()).await;
             let puppet = async {
                 let said = sent(&mut commands).await;
                 assert_eq!((said["type"].clone(), said["run"].clone(), said["chunk"]["type"].clone(), said["chunk"]["name"].clone()), (json!("emit"), json!("r"), json!("assistant_tool_call"), json!("memory_remember")));
-                link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string());
+                link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string()).await;
                 let made = sent(&mut commands).await;
                 assert_eq!((made["type"].clone(), made["params"]["name"].clone(), made["params"]["arguments"]["text"].clone()), (json!("call_tool"), json!("memory_remember"), json!("hi")));
-                link.heard(&json!({ "type": "answer", "id": made["id"], "ok": { "content": [{ "type": "text", "text": "kept" }], "isError": false } }).to_string());
+                link.heard(&json!({ "type": "answer", "id": made["id"], "ok": { "content": [{ "type": "text", "text": "kept" }], "isError": false } }).to_string()).await;
                 let response = sent(&mut commands).await;
                 assert_eq!((response["type"].clone(), response["chunk"]["type"].clone(), response["chunk"]["content"][0]["text"].clone()), (json!("emit"), json!("tool_response"), json!("kept")));
                 // The call and its response carry one id.
                 assert_eq!(response["chunk"]["id"], said["chunk"]["id"]);
-                link.heard(&json!({ "type": "answer", "id": response["id"], "ok": null }).to_string());
+                link.heard(&json!({ "type": "answer", "id": response["id"], "ok": null }).to_string()).await;
             };
             let (answered, ()) = tokio::join!(call(&link, calling()), puppet);
             assert_eq!(answered.expect("the tool's result")["content"][0]["text"], "kept");

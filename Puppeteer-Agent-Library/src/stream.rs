@@ -20,7 +20,10 @@
 //!   holds it up, and it stops as any lazy agent does.
 //!
 //! A dial that fails is tried again after [`FIRST`], and each time
-//! after twice as long, up to [`LONGEST`].
+//! after twice as long, up to [`LONGEST`]. One that is refused is not:
+//! see [`Undialled::Refused`]. The open run ends with the refusal, since
+//! nobody could ever end it, and the puppet asks again only when its next
+//! run begins.
 //!
 //! # Where the puppet dies
 //!
@@ -36,6 +39,7 @@ use diverge_sdk::civilization::endpoints::tools::api::client::execute::execute;
 use diverge_sdk::civilization::endpoints::tools::api::client::request::Frame as Request;
 use diverge_sdk::civilization::endpoints::tools::api::server::response::Frame as Answer;
 use diverge_sdk::shared::containers::api::request::Head;
+use diverge_sdk::shared::error::Error;
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream};
@@ -43,11 +47,11 @@ use tokio::task::JoinSet;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
-use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::protocol::{Cause, Down, Mode, PATH, Up};
 use crate::state::Shared;
-use crate::{mcp, register};
+use crate::mcp;
 
 /// How long a failed dial waits before the next, at first.
 const FIRST: Duration = Duration::from_secs(1);
@@ -64,6 +68,40 @@ const CLOSING: Duration = Duration::from_secs(5);
 
 /// The status a killed puppet's program ends with.
 const KILLED: i32 = 1;
+
+/// Why the stream is opened, as the request says it.
+const OPENING: &str = "To open this puppet's stream to its Puppeteer.";
+
+/// Why the tool was not reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Undialled {
+    /// The puppet may not reach it: its authorizer or the tool said no.
+    /// That is respected, and not asked again.
+    Refused(String),
+    /// It could not be reached now.
+    Failed(String),
+}
+
+impl From<String> for Undialled {
+    fn from(why: String) -> Self {
+        Undialled::Failed(why)
+    }
+}
+
+/// An error in the words of whoever gave it.
+fn said(error: &Error) -> String {
+    match error.0.as_str() {
+        Some(text) => text.to_string(),
+        None => error.0.to_string(),
+    }
+}
+
+/// How the WebSocket is spoken, with no limit on a message: the
+/// civilization's own, 64 MiB for each message a puppet is handed, is the
+/// only one, and a hello states a whole run.
+fn unlimited() -> WebSocketConfig {
+    WebSocketConfig::default().max_message_size(None).max_frame_size(None)
+}
 
 /// Keep the stream, for the container's life: see the module.
 pub async fn keep(state: Shared) {
@@ -84,7 +122,16 @@ pub async fn keep(state: Shared) {
                     std::process::exit(KILLED);
                 }
             }
-            Err(why) => eprintln!("the Puppeteer tool could not be reached: {why}"),
+            Err(Undialled::Refused(why)) => {
+                eprintln!("{why}");
+                state.runs.refused(&why).await;
+                wait = FIRST;
+                if open.wait_for(|open| *open).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            Err(Undialled::Failed(why)) => eprintln!("the Puppeteer tool could not be reached: {why}"),
         }
         // A stream that is still wanted is dialled again, after a wait.
         if state.mode == Mode::Eager || *open.borrow() {
@@ -99,28 +146,39 @@ pub async fn keep(state: Shared) {
 ///
 /// 1. The request has no body and no length: the proxy upgrades only
 ///    a request with neither.
-/// 2. Anything but a `101` is the dial's failure.
+/// 2. Anything but a `101` is the dial's failure, and a refusal, the
+///    authorizer's or the tool's `403`, is that.
 /// 3. After it, what the WebSocket writes is the request's body, and
 ///    what the tool's answer carries is what the WebSocket reads.
 /// 4. The WebSocket dropped ends the request and cancels it, so the
 ///    scope is not left open on the civilization.
-async fn dial(state: &Shared) -> Result<WebSocketStream<DuplexStream>, String> {
-    let puppeteer = register::puppeteer().ok_or("the puppet is not registered")?;
+async fn dial(state: &Shared) -> Result<WebSocketStream<DuplexStream>, Undialled> {
+    let puppeteer = state.puppeteer.get().ok_or_else(|| "the puppet is not registered".to_string())?;
     // Rule 1.
     let headers = [("connection", "upgrade".to_string()), ("upgrade", "websocket".to_string()), ("sec-websocket-version", "13".to_string()), ("sec-websocket-key", generate_key())];
-    let request = &Request { tool: puppeteer.clone(), head: Head { method: "GET".to_string(), path: PATH.to_string(), headers: headers.into_iter().map(|(name, value)| (name.to_string(), value)).collect() }, relay: None };
+    let request = &Request { justification: Some(OPENING.to_string()), tool: puppeteer.clone(), head: Head { method: "GET".to_string(), path: PATH.to_string(), headers: headers.into_iter().map(|(name, value)| (name.to_string(), value)).collect() }, relay: None };
     let (mut answers, api) = state.civilization.open(&state.client, "the Puppeteer tool", |handle| async move { execute(&handle, request).await }).await?;
     // Rule 2.
+    let refused = |message: Option<String>| {
+        Err(Undialled::Refused(match message {
+            Some(message) => format!("the puppet is not authorized to reach its Puppeteer tool: {message}"),
+            None => "the puppet is not authorized to reach its Puppeteer tool".to_string(),
+        }))
+    };
+    let failed = |why: String| Err(Undialled::Failed(why));
     match answers.next().await {
         Some(Ok(Answer::Head(head))) if head.status == 101 => {}
-        Some(Ok(Answer::Head(head))) => return Err(format!("the tool answered {}", head.status)),
-        Some(Ok(Answer::NotFound)) => return Err("the civilization finds no Puppeteer tool of this puppet's".to_string()),
-        Some(Ok(Answer::Forbidden)) => return Err("the civilization does not let the puppet reach its Puppeteer tool".to_string()),
-        Some(Ok(Answer::NoApi)) => return Err("the tool's image declares no API".to_string()),
-        Some(Ok(Answer::Error(error))) => return Err(error.0.to_string()),
-        Some(Ok(Answer::Body(_))) => return Err("the tool answered a body before a head".to_string()),
-        Some(Err(error)) => return Err(error.to_string()),
-        None => return Err("the tool did not answer".to_string()),
+        Some(Ok(Answer::Head(head))) if head.status == 403 => return refused(Some("the tool does not know it as a puppet of its own".to_string())),
+        Some(Ok(Answer::Head(head))) => return failed(format!("the tool answered {}", head.status)),
+        Some(Ok(Answer::NotFound)) => return failed("the civilization finds no Puppeteer tool of this puppet's".to_string()),
+        Some(Ok(Answer::Unauthorized)) => return refused(None),
+        Some(Ok(Answer::UnauthorizedWithMessage(message))) => return refused(Some(message)),
+        Some(Ok(Answer::UnauthorizedWithError(error))) => return failed(format!("its authorizer could not decide: {}", said(&error))),
+        Some(Ok(Answer::NoApi)) => return failed("the tool's image declares no API".to_string()),
+        Some(Ok(Answer::Error(error))) => return failed(said(&error)),
+        Some(Ok(Answer::Body(_))) => return failed("the tool answered a body before a head".to_string()),
+        Some(Err(error)) => return failed(error.to_string()),
+        None => return failed("the tool did not answer".to_string()),
     }
     // Rule 3.
     let (ours, theirs) = tokio::io::duplex(PIPE);
@@ -144,7 +202,7 @@ async fn dial(state: &Shared) -> Result<WebSocketStream<DuplexStream>, String> {
         }
         let _ = to_socket.shutdown().await;
     });
-    Ok(WebSocketStream::from_raw_socket(ours, Role::Client, None).await)
+    Ok(WebSocketStream::from_raw_socket(ours, Role::Client, Some(unlimited())).await)
 }
 
 /// One stream, from its hello to its end. The rules:

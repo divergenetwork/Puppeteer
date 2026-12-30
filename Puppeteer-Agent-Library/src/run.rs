@@ -18,7 +18,6 @@ use futures_util::Stream;
 use serde_json::{Value, json};
 
 use crate::protocol::Cause;
-use crate::register;
 use crate::runs::Refused;
 use crate::state::Shared;
 
@@ -62,7 +61,7 @@ impl Drop for LetGo {
 ///    the tool ends the run.
 pub async fn run(State(state): State<Shared>, Json(request): Json<Request>) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Refusal> {
     // Rule 1.
-    if register::puppeteer().is_none() {
+    if state.puppeteer.get().is_none() {
         return Err(refused(StatusCode::CONFLICT, "unregistered", "no agent has been registered"));
     }
     // Rule 2.

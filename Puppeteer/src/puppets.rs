@@ -12,16 +12,16 @@
 //!    name of this tool's.
 //! 3. **A row is written before the civilization is asked to make the
 //!    puppet**, with the name it is made under and no number yet, and
-//!    is given its number once it is made. One with no number is not
-//!    a puppet yet, and is listed to nobody. One left so, by a
-//!    creation that died with its container, is cleaned up later: see
-//!    [`Store::abandoned`].
-//! 4. **Its arguments are kept as they were written**, so that they
-//!    are answered without asking the civilization for them.
+//!    says it is made once it is whole. One that is not is listed to
+//!    nobody. One left so, by a creation that died with its container,
+//!    is cleaned up later: see [`Store::unfinished`].
+//! 4. **A puppet is known before its making is answered.** An eager one
+//!    may open its stream before this tool has read its number. Its name
+//!    says which it is, since nobody else has it, and its number is kept
+//!    then: see [`Store::knows`].
 
 use diverge_sdk::container_proxy::inside::Client;
 use puppeteer_agent_library::Mode;
-use serde_json::Value;
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 
@@ -29,8 +29,8 @@ use crate::store::{Store, failed};
 
 /// The table. `owner_template` and `owner_index` are the agent the
 /// puppet is of: rule 1. `template` and `index` are the puppet's own:
-/// rule 2, `index` null until it is made. `arguments` is the JSON its
-/// template was made with: rule 4.
+/// rule 2, `index` null until it is known: rule 4. `made` is whether it
+/// is whole: rule 3.
 pub const STATEMENT: &str = "create table if not exists puppets (
         agent_name text primary key,
         owner_template text not null,
@@ -40,14 +40,9 @@ pub const STATEMENT: &str = "create table if not exists puppets (
         index bigint,
         extra_memory bigint not null,
         extra_disk bigint not null,
-        arguments text not null,
+        made boolean not null default false,
         created timestamptz not null default now()
     )";
-
-/// How long a puppet may be without a number before it is taken for
-/// one whose creation died with its container, in seconds. A creation
-/// is a handful of requests to the civilization.
-const ABANDONED: f64 = 600.0;
 
 /// An agent, as a puppet is its: rule 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +51,13 @@ pub struct Owner {
     pub template: String,
     /// The agent's number among the agents of that template.
     pub index: u64,
+}
+
+/// In the words an authorizer reads, after "the agent".
+impl std::fmt::Display for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} of the template {}", self.index, self.template)
+    }
 }
 
 /// One puppet, as it is kept.
@@ -74,8 +76,6 @@ pub struct Puppet {
     pub extra_memory: u64,
     /// The disk asked for beyond the image's own, in bytes.
     pub extra_disk: u64,
-    /// The arguments its template was made with.
-    pub arguments: Value,
     /// When it was made, in seconds since 1970.
     pub created: i64,
 }
@@ -91,7 +91,7 @@ pub fn word(mode: Mode) -> &'static str {
 /// The beginning of every read of a puppet: what it selects.
 macro_rules! select {
     () => {
-        "select agent_name, mode, template, index, extra_memory, extra_disk, arguments, extract(epoch from created)::bigint as created from puppets"
+        "select agent_name, mode, template, index, extra_memory, extra_disk, extract(epoch from created)::bigint as created from puppets"
     };
 }
 
@@ -115,7 +115,6 @@ fn read(row: &PgRow) -> Result<Puppet, sqlx::Error> {
         index: row.try_get::<Option<i64>, _>("index")?.map(unsigned),
         extra_memory: unsigned(row.try_get("extra_memory")?),
         extra_disk: unsigned(row.try_get("extra_disk")?),
-        arguments: serde_json::from_str(&row.try_get::<String, _>("arguments")?).unwrap_or_default(),
         created: row.try_get("created")?,
     })
 }
@@ -131,7 +130,7 @@ pub(crate) async fn forget(pool: &sqlx::PgPool, agent_name: &str) -> Result<(), 
 impl Store {
     /// Keep a puppet of `owner` that is about to be made: rule 3.
     pub async fn begin(&self, client: &Client, owner: &Owner, puppet: &Puppet) -> Result<(), String> {
-        sqlx::query("insert into puppets (agent_name, owner_template, owner_index, mode, template, extra_memory, extra_disk, arguments) values ($1, $2, $3, $4, $5, $6, $7, $8)")
+        sqlx::query("insert into puppets (agent_name, owner_template, owner_index, mode, template, extra_memory, extra_disk) values ($1, $2, $3, $4, $5, $6, $7)")
             .bind(&puppet.agent_name)
             .bind(&owner.template)
             .bind(signed(owner.index))
@@ -139,17 +138,16 @@ impl Store {
             .bind(&puppet.template)
             .bind(signed(puppet.extra_memory))
             .bind(signed(puppet.extra_disk))
-            .bind(puppet.arguments.to_string())
             .execute(self.pool(client).await?)
             .await
             .map_err(failed)?;
         Ok(())
     }
 
-    /// The puppet made under `agent_name` is made, and is numbered
+    /// The puppet made under `agent_name` is whole, and is numbered
     /// `index` among the agents of its template.
     pub async fn created(&self, client: &Client, agent_name: &str, index: u64) -> Result<(), String> {
-        sqlx::query("update puppets set index = $2 where agent_name = $1").bind(agent_name).bind(signed(index)).execute(self.pool(client).await?).await.map_err(failed)?;
+        sqlx::query("update puppets set index = $2, made = true where agent_name = $1").bind(agent_name).bind(signed(index)).execute(self.pool(client).await?).await.map_err(failed)?;
         Ok(())
     }
 
@@ -163,7 +161,7 @@ impl Store {
     /// template `template`: by template, and by number in each. Rules
     /// 1 and 3.
     pub async fn of(&self, client: &Client, owner: &Owner, template: Option<&str>) -> Result<Vec<Puppet>, String> {
-        let rows = sqlx::query(concat!(select!(), " where owner_template = $1 and owner_index = $2 and index is not null and ($3::text is null or template = $3) order by template, index"))
+        let rows = sqlx::query(concat!(select!(), " where owner_template = $1 and owner_index = $2 and made and ($3::text is null or template = $3) order by template, index"))
             .bind(&owner.template)
             .bind(signed(owner.index))
             .bind(template)
@@ -179,19 +177,26 @@ impl Store {
         Ok(self.of(client, owner, Some(template)).await?.into_iter().find(|puppet| puppet.index == Some(index)))
     }
 
-    /// Whether this tool made the agent numbered `index` of the
-    /// template `template`, for any agent: whether it is a puppet of
-    /// this tool's.
-    pub async fn made(&self, client: &Client, template: &str, index: u64) -> Result<bool, String> {
-        sqlx::query_scalar("select exists(select 1 from puppets where template = $1 and index = $2)").bind(template).bind(signed(index)).fetch_one(self.pool(client).await?).await.map_err(failed)
+    /// Whether the agent numbered `index` of the template `template`,
+    /// and named `name`, is a puppet of this tool's, made for any agent or
+    /// being made: rule 4. One whose number was not known has it kept.
+    pub async fn knows(&self, client: &Client, template: &str, index: u64, name: Option<&str>) -> Result<bool, String> {
+        knows(self.pool(client).await?, template, index, name).await
     }
 
-    /// Every puppet, of any agent, left without a number for longer
-    /// than a creation takes: rule 3.
-    pub async fn abandoned(&self, client: &Client) -> Result<Vec<Puppet>, String> {
-        let rows = sqlx::query(concat!(select!(), " where index is null and created < now() - make_interval(secs => $1)")).bind(ABANDONED).fetch_all(self.pool(client).await?).await.map_err(failed)?;
-        rows.iter().map(read).collect::<Result<Vec<_>, _>>().map_err(failed)
+    /// Every puppet that is not whole, of any agent, with whose it is:
+    /// rule 3.
+    pub async fn unfinished(&self, client: &Client) -> Result<Vec<(Owner, String)>, String> {
+        let rows = sqlx::query("select owner_template, owner_index, agent_name from puppets where not made").fetch_all(self.pool(client).await?).await.map_err(failed)?;
+        rows.iter().map(|row| Ok((Owner { template: row.try_get("owner_template")?, index: unsigned(row.try_get("owner_index")?) }, row.try_get("agent_name")?))).collect::<Result<_, sqlx::Error>>().map_err(failed)
     }
+}
+
+/// [`Store::knows`]. One statement, so that two that ask at once of a
+/// puppet whose number is not kept are both answered.
+async fn knows(pool: &sqlx::PgPool, template: &str, index: u64, name: Option<&str>) -> Result<bool, String> {
+    let known = sqlx::query("update puppets set index = $2 where template = $1 and (index = $2 or (index is null and agent_name = $3))").bind(template).bind(signed(index)).bind(name).execute(pool).await.map_err(failed)?;
+    Ok(known.rows_affected() > 0)
 }
 
 #[cfg(test)]
@@ -202,5 +207,32 @@ mod tests {
     fn a_puppet_is_kept_under_the_name_it_was_made_by() {
         assert!(STATEMENT.contains("agent_name text primary key"));
         assert_eq!((word(Mode::Eager), word(Mode::Lazy)), ("eager", "lazy"));
+    }
+
+    /// Who is known as a puppet, against a real database: run with
+    /// `PUPPETEER_TEST_POSTGRES` set, as the queue's test is. It makes its
+    /// table where no other test looks.
+    #[test]
+    fn a_puppet_is_known_by_its_number_and_before_that_by_its_name() {
+        let Ok(url) = std::env::var("PUPPETEER_TEST_POSTGRES") else { return };
+        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime").block_on(async {
+            let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await.expect("the database");
+            sqlx::query(sqlx::AssertSqlSafe(STATEMENT.replace("table if not exists", "temporary table"))).execute(&pool).await.expect("a table");
+            for name in ["one", "two"] {
+                sqlx::query("insert into puppets (agent_name, owner_template, owner_index, mode, template, extra_memory, extra_disk) values ($1, 'o', 4, 'eager', 't', 0, 0)").bind(name).execute(&pool).await.expect("a puppet");
+            }
+            // Before its number is kept, it is known by its name alone, and only of its template.
+            assert_eq!(knows(&pool, "t", 7, None).await, Ok(false));
+            assert_eq!(knows(&pool, "t", 7, Some("other")).await, Ok(false));
+            assert_eq!(knows(&pool, "u", 7, Some("one")).await, Ok(false));
+            assert_eq!(knows(&pool, "t", 7, Some("one")).await, Ok(true));
+            // Then by its number, whatever it is named, and by no other number.
+            assert_eq!(knows(&pool, "t", 7, None).await, Ok(true));
+            assert_eq!(knows(&pool, "t", 8, Some("one")).await, Ok(false));
+            assert_eq!(knows(&pool, "u", 7, None).await, Ok(false));
+            // The other is untouched, and neither is whole.
+            let left: Vec<(String, Option<i64>)> = sqlx::query_as("select agent_name, index from puppets where not made order by agent_name").fetch_all(&pool).await.expect("rows");
+            assert_eq!(left, [("one".to_string(), Some(7)), ("two".to_string(), None)]);
+        });
     }
 }

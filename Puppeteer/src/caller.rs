@@ -35,15 +35,15 @@ pub fn agent(meta: &MetaObject) -> Result<Owner, String> {
     }
 }
 
-/// The puppet that is opening its stream, by its template and its
-/// number, from the header the civilization stamps an API request with in
+/// The puppet that is opening its stream, by its template, its number
+/// and its name, from the header the civilization stamps an API request with in
 /// place of anything the caller sent. A request with no stamp, one
 /// that does not read, and a caller that is no agent are all refused.
-pub fn puppet(headers: &HeaderMap) -> Result<(String, u64), String> {
+pub fn puppet(headers: &HeaderMap) -> Result<(String, u64, Option<String>), String> {
     let stamp = headers.get(diverge_sdk::shared::mcp::KEY).ok_or_else(|| "the request carries no caller".to_string())?;
     let text = stamp.to_str().map_err(|error| error.to_string())?;
     match serde_json::from_str::<Caller>(text) {
-        Ok(Caller::Agent(agent)) => Ok((agent.key.template, agent.key.index)),
+        Ok(Caller::Agent(agent)) => Ok((agent.key.template, agent.key.index, agent.key.name)),
         Ok(_) => Err("only a puppet opens a stream here, and the caller is no agent".to_string()),
         Err(error) => Err(format!("the request's caller does not read: {error}")),
     }

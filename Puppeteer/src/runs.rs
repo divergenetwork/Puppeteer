@@ -44,9 +44,9 @@ use crate::tools::One;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Kill {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// What the puppet's fatal notification says, in the run it is in:
     /// any JSON but `null`. Required for a puppet in a run, and not
@@ -70,7 +70,7 @@ pub async fn end(state: &Shared, owner: Owner, parameters: One) -> Result<Value,
 
 /// [`end`], of the puppet whose stream is `link`.
 async fn end_of(link: &Link, parameters: &One) -> Result<Value, String> {
-    let Some(run) = link.run() else {
+    let Some(run) = link.run().await else {
         return Err(format!("{} is in no run, so there is none to end", called(parameters)));
     };
     link.command(|id| Down::End { id, run }).await?;
@@ -100,7 +100,7 @@ fn eager(mode: Mode, parameters: &One) -> Result<(), String> {
 /// [`start_autonomous`], of the eager puppet whose stream is `link`.
 async fn start_of(link: &Link, parameters: &One) -> Result<Value, String> {
     // Rule 3.
-    if let Some(running) = link.running() {
+    if let Some(running) = link.running().await {
         return Err(format!("{} is in a run already, of the kind `{}`, and begins one of its own only from none: nothing was asked of it", called(parameters), running.kind()));
     }
     // Rule 4: no time limit.
@@ -121,7 +121,7 @@ async fn kill_of(link: &Link, parameters: &One, notification: Option<Value>) -> 
     match link.command(|id| Down::Kill { id, notification }).await {
         Ok(_) => {
             // Rule 5: the puppet's program ends when its stream does.
-            link.close();
+            link.close().await;
             Ok(json!({ "killed": true }))
         }
         Err(why) if why == ENDED => Err(format!("the stream to {} ended before it answered, so whether it was killed is not known: `list_puppets` says whether it is running, and in a run", called(parameters))),
@@ -137,13 +137,13 @@ mod tests {
     fn a_puppet_is_killed_when_it_says_so_and_its_stream_is_ended_then() {
         tokio::runtime::Builder::new_current_thread().enable_time().build().expect("a runtime").block_on(async {
             let (link, mut commands) = Link::new();
-            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string());
+            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string()).await;
             let named = one();
             // The puppet refuses: it lives, and its stream stays.
             let puppet = async {
                 let Some(Down::Kill { id, notification }) = commands.recv().await else { panic!("the command") };
                 assert_eq!(notification, Some(json!("why")));
-                link.heard(&json!({ "type": "answer", "id": id, "error": "the puppet is in no run" }).to_string());
+                link.heard(&json!({ "type": "answer", "id": id, "error": "the puppet is in no run" }).to_string()).await;
             };
             let (killed, ()) = tokio::join!(kill_of(&link, &named, Some(json!("why"))), puppet);
             assert!(killed.is_err_and(|why| why.contains("was not killed: the puppet is in no run")));
@@ -151,7 +151,7 @@ mod tests {
             // The puppet says it is dying: its stream is ended, and nothing more is asked on it.
             let puppet = async {
                 let Some(Down::Kill { id, notification: None }) = commands.recv().await else { panic!("the command") };
-                link.heard(&json!({ "type": "answer", "id": id, "ok": null }).to_string());
+                link.heard(&json!({ "type": "answer", "id": id, "ok": null }).to_string()).await;
             };
             let (killed, ()) = tokio::join!(kill_of(&link, &named, None), puppet);
             assert_eq!(killed, Ok(json!({ "killed": true })));
@@ -168,7 +168,7 @@ mod tests {
     fn a_run_is_ended_and_one_of_its_own_begun_only_from_none() {
         tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
             let (link, mut commands) = Link::new();
-            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string());
+            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string()).await;
             let named = one();
             // In no run, there is none to end.
             assert!(end_of(&link, &one()).await.is_err_and(|why| why.contains("is in no run")));
@@ -179,8 +179,8 @@ mod tests {
             // From no run: the puppet is asked, and the answer waits for the run.
             let puppet = async {
                 let Some(Down::Autonomous { id }) = commands.recv().await else { panic!("the command") };
-                link.heard(&json!({ "type": "run", "id": "a", "request": { "type": "autonomous" } }).to_string());
-                link.heard(&json!({ "type": "answer", "id": id, "ok": { "run": "a" } }).to_string());
+                link.heard(&json!({ "type": "run", "id": "a", "request": { "type": "autonomous" } }).to_string()).await;
+                link.heard(&json!({ "type": "answer", "id": id, "ok": { "run": "a" } }).to_string()).await;
             };
             let (started, ()) = tokio::join!(start_of(&link, &named), puppet);
             assert_eq!(started, Ok(json!({ "started": true })));
@@ -191,17 +191,17 @@ mod tests {
             let puppet = async {
                 let Some(Down::End { id, run }) = commands.recv().await else { panic!("the command") };
                 assert_eq!(run, "a");
-                link.heard(&json!({ "type": "ended", "run": "a", "cause": "end" }).to_string());
-                link.heard(&json!({ "type": "answer", "id": id, "ok": null }).to_string());
+                link.heard(&json!({ "type": "ended", "run": "a", "cause": "end" }).to_string()).await;
+                link.heard(&json!({ "type": "answer", "id": id, "ok": null }).to_string()).await;
             };
             let (ended, ()) = tokio::join!(end_of(&link, &named), puppet);
             assert_eq!(ended, Ok(json!({ "ended": true })));
-            assert_eq!(link.run(), None);
+            assert_eq!(link.run().await, None);
             // Another run began first: the puppet says so, and it is this tool's error.
             let puppet = async {
                 let Some(Down::Autonomous { id }) = commands.recv().await else { panic!("the command") };
-                link.heard(&json!({ "type": "run", "id": "c", "request": { "type": "chat", "messages": [] } }).to_string());
-                link.heard(&json!({ "type": "answer", "id": id, "error": "a chat run began before the run of the puppet's own did" }).to_string());
+                link.heard(&json!({ "type": "run", "id": "c", "request": { "type": "chat", "messages": [] } }).to_string()).await;
+                link.heard(&json!({ "type": "answer", "id": id, "error": "a chat run began before the run of the puppet's own did" }).to_string()).await;
             };
             let (started, ()) = tokio::join!(start_of(&link, &named), puppet);
             assert!(started.is_err_and(|why| why.contains("began no run of its own: a chat run began")));

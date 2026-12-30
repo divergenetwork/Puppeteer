@@ -28,8 +28,10 @@ yourself: the tool makes each one, for the agent that asks.
 - **It does only what the agent that made it has it do**: say
   something in its run, call one of its tools, answer a decision, end
   the run.
-- **Its tools are given by the Puppeteer**, by their templates' ids,
-  and the Puppeteer's one argument says which it may give.
+- **Its tools are given by the Puppeteer**, by their templates' ids, and
+  the Puppeteer's own `authorizer` says which it may give.
+- **The Puppeteer is its puppets' `authorizer`**, and lets a puppet do one
+  thing: open its stream to the Puppeteer.
 
 | | eager | lazy |
 |---|---|---|
@@ -51,6 +53,7 @@ What the puppet says:
 | `hello` | `mode`; `run`: the open run in full, or `null` | first, on every connection |
 | `run` | `id`, `request` | a run began |
 | `enqueued` | `run`, `messages` | messages joined the open run |
+| `decided` | `run`, `decision` | a structured decision joined the open run |
 | `ended` | `run`, `cause`: `end` or `dropped` | the run is over |
 | `answer` | `id`; `ok` or `error` | the one answer to a command |
 

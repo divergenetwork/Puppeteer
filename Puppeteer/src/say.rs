@@ -48,9 +48,9 @@ use crate::state::Shared;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Text {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// The text the puppet says.
     pub text: String,
@@ -60,9 +60,9 @@ pub struct Text {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Media {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// The image's or the audio's bytes, in base64.
     pub data: String,
@@ -74,9 +74,9 @@ pub struct Media {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// The decision answered, by its `key`, as `read_messages` gives it.
     pub key: String,
@@ -95,9 +95,9 @@ pub struct Decision {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Notification {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// What the notification says: any JSON.
     pub message: Value,
@@ -119,7 +119,7 @@ fn chunk(kind: &str, mut stated: Value) -> Result<AgenticLoopChunk, String> {
 async fn say(state: &Shared, owner: Owner, template: &str, index: u64, chunk: Result<AgenticLoopChunk, String>) -> Result<Value, String> {
     let chunk = Box::new(chunk?);
     let link = reached(state, &owner, template, index).await?;
-    let Some(run) = link.run() else {
+    let Some(run) = link.run().await else {
         return Err(format!("the puppet {index} of the template {} is in no run, and a puppet says something only in one: nothing was said", template.trim()));
     };
     link.command(|id| Down::Emit { id, run, chunk }).await?;
@@ -170,7 +170,7 @@ async fn decide(link: &Link, parameters: Decision) -> Result<Value, String> {
     let puppet = format!("the puppet {} of the template {}", parameters.index, parameters.template.trim());
     let key = parameters.key.as_str();
     // Rule 1.
-    let Some(running) = link.running() else {
+    let Some(running) = link.running().await else {
         return Err(format!("{puppet} is in no run, and a structured decision is answered only in the run it was handed in: nothing was said"));
     };
     // Rule 2.
@@ -192,7 +192,7 @@ async fn decide(link: &Link, parameters: Decision) -> Result<Value, String> {
     let chunk = Box::new(chunk("structured_decisions_response", json!({ "key": key, "decisions": parameters.decisions }))?);
     let run = running.id;
     link.command(|id| Down::Emit { id, run: run.clone(), chunk }).await?;
-    link.answered(&run, key);
+    link.answered(&run, key).await;
     Ok(json!({ "sent": true }))
 }
 
@@ -254,14 +254,14 @@ mod tests {
             let deciding = |decisions: Value| deciding_on("k", decisions);
             let good = json!({ "ship": { "noul": 0.8 } });
             // In no run, and in a run that is no decision's: nothing is said.
-            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string());
+            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string()).await;
             assert!(decide(&link, deciding(good.clone())).await.is_err_and(|why| why.contains("is in no run")));
-            link.heard(&json!({ "type": "run", "id": "c", "request": { "type": "chat", "messages": [] } }).to_string());
+            link.heard(&json!({ "type": "run", "id": "c", "request": { "type": "chat", "messages": [] } }).to_string()).await;
             assert!(decide(&link, deciding(good.clone())).await.is_err_and(|why| why.contains("of the kind `chat`")));
             // In a decision's run: what is no answer to it is not said.
-            link.heard(&json!({ "type": "ended", "run": "c", "cause": "end" }).to_string());
-            link.heard(&json!({ "type": "run", "id": "d", "request": { "type": "structured_decisions", "key": "k", "content": [], "questions": [{ "type": "noul", "id": "ship", "instructions": [] }] } }).to_string());
-            assert_eq!(link.running().expect("a run").kind(), "structured_decisions");
+            link.heard(&json!({ "type": "ended", "run": "c", "cause": "end" }).to_string()).await;
+            link.heard(&json!({ "type": "run", "id": "d", "request": { "type": "structured_decisions", "key": "k", "content": [], "questions": [{ "type": "noul", "id": "ship", "instructions": [] }] } }).to_string()).await;
+            assert_eq!(link.running().await.expect("a run").kind(), "structured_decisions");
             assert!(decide(&link, deciding(json!({ "ship": { "noul": 2 } }))).await.is_err_and(|why| why.contains("a probability is from 0 to 1")));
             assert!(decide(&link, deciding(json!({}))).await.is_err_and(|why| why.contains("no answer to the question `ship`")));
             assert!(commands.try_recv().is_err());
@@ -269,7 +269,7 @@ mod tests {
             let puppet = async {
                 let said = serde_json::to_value(commands.recv().await.expect("a command")).expect("JSON");
                 assert_eq!((said["type"].clone(), said["run"].clone(), said["chunk"]["type"].clone(), said["chunk"]["key"].clone(), said["chunk"]["decisions"]["ship"]["noul"].clone()), (json!("emit"), json!("d"), json!("structured_decisions_response"), json!("k"), json!(0.8)));
-                link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string());
+                link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string()).await;
             };
             let (sent, ()) = tokio::join!(decide(&link, deciding(good.clone())), puppet);
             assert_eq!(sent, Ok(json!({ "sent": true })));
@@ -277,12 +277,12 @@ mod tests {
             // A key the run was not handed is not answered.
             assert!(decide(&link, deciding_on("other", good.clone())).await.is_err_and(|why| why.contains("no structured decision with the key `other`")));
             // A decision that joined the run is answered under its own key, against its own questions.
-            link.heard(&json!({ "type": "decided", "run": "d", "decision": { "key": "k2", "content": [], "questions": [{ "type": "noul", "id": "merge", "instructions": [] }] } }).to_string());
+            link.heard(&json!({ "type": "decided", "run": "d", "decision": { "key": "k2", "content": [], "questions": [{ "type": "noul", "id": "merge", "instructions": [] }] } }).to_string()).await;
             assert!(decide(&link, deciding_on("k2", good)).await.is_err_and(|why| why.contains("`ship`, which is none of the questions")));
             let puppet = async {
                 let said = serde_json::to_value(commands.recv().await.expect("a command")).expect("JSON");
                 assert_eq!(said["chunk"]["key"], "k2");
-                link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string());
+                link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string()).await;
             };
             let (sent, ()) = tokio::join!(decide(&link, deciding_on("k2", json!({ "merge": { "noul": 0.1 } }))), puppet);
             assert_eq!(sent, Ok(json!({ "sent": true })));

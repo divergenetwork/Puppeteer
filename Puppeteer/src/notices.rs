@@ -30,11 +30,13 @@
 //! 4. **A mute lasts at most [`LONGEST`] seconds**, from when it is
 //!    asked for. One asked for during a mute takes its place: the mute
 //!    ends when the newer says.
-//! 5. **A notice that could not be asked of the civilization, or that the
-//!    civilization failed to deliver, is sent again**, no sooner than rule 1
-//!    lets. One the civilization refuses, because the agent takes no message
-//!    or this tool may send it none, is sent no more: the next thing
-//!    to come is told as rule 2 says.
+//! 5. **A notice that reached nobody is sent again**, no sooner than rule
+//!    1 lets: one that could not be asked, that the civilization failed to
+//!    deliver, or that the authorizer could not decide on. One that is
+//!    refused, because this tool may not send it or the agent takes no
+//!    message, is sent no more: `list_puppets` says why, until a notice
+//!    gets through, and the next thing to come is told as rule 2 says.
+//!    One whose answer was lost may have arrived, and is not sent again.
 //! 6. **The clock runs while the tool does, and no longer.** The
 //!    tool's image is a lazy one, stopped while nothing holds it: it
 //!    is held while an agent that has it is in a run, a puppet
@@ -49,15 +51,15 @@ use std::time::Duration;
 
 use diverge_sdk::civilization::endpoints::agents::message::client::execute::execute;
 use diverge_sdk::civilization::endpoints::agents::message::client::request::{Frame, Message};
-use diverge_sdk::civilization::endpoints::agents::message::server::response::Frame as Fate;
+use diverge_sdk::civilization::endpoints::agents::message::server::response::Frame as Answer;
 use diverge_sdk::civilization::reference;
 use rmcp::model::ContentBlock;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::fault::{Fault, said};
 use crate::puppets::Owner;
 use crate::queue::{self, Notice};
-use crate::register;
 use crate::state::Shared;
 
 /// The seconds between two notices to one agent, at least: rule 1.
@@ -102,7 +104,7 @@ pub fn text(puppets: &[(String, u64, u64)]) -> String {
 /// changes, whichever is first; with none due, until that alone.
 pub async fn run(state: Shared) {
     // Nothing of the proxy's is reached before the registration.
-    register::registered().await;
+    state.own.wait().await;
     loop {
         match round(&state).await {
             Ok(Some(wait)) => {
@@ -132,9 +134,36 @@ async fn round(state: &Shared) -> Result<Option<Duration>, String> {
     Ok(soonest.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()))
 }
 
-/// Whether a notice with this fate is sent again: rule 5.
-fn again(fate: &Result<Fate, String>) -> bool {
-    matches!(fate, Err(_) | Ok(Fate::Error(_)))
+/// What became of a notice: rule 5.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fate {
+    /// The agent has it.
+    Through,
+    /// It reached nobody, and is sent again.
+    Again,
+    /// It is refused, for this reason, and sent no more.
+    Refused(String),
+    /// Whether the agent has it is not known.
+    Unknown,
+}
+
+/// The fate of a notice the civilization answered with `answered`.
+fn fate(answered: Result<Answer, Fault>) -> Fate {
+    let refused = |message: Option<String>| Fate::Refused(Fault::refused("message the agent that has these puppets", message).to_string());
+    match answered {
+        Ok(Answer::Delivered) => Fate::Through,
+        Ok(Answer::Unauthorized) => refused(None),
+        Ok(Answer::UnauthorizedWithMessage(message)) => refused(Some(message)),
+        Ok(Answer::UnauthorizedWithError(error) | Answer::Error(error)) => {
+            eprintln!("a notice was not delivered, and is sent again: {}", said(&error));
+            Fate::Again
+        }
+        Ok(Answer::NoChat | Answer::UnsupportedModalities(_)) => Fate::Refused("the agent that has these puppets takes no messages".to_string()),
+        // The rest answer a request that watches, or a decision.
+        Ok(Answer::NoStructuredDecisions | Answer::Item(_) | Answer::Dropped) | Err(Fault::Lost(_)) => Fate::Unknown,
+        // It was not sent.
+        Err(Fault::Settled(_) | Fault::Undecided(_)) => Fate::Again,
+    }
 }
 
 /// Send `owner` the notice `notice`, on a task of its own: the
@@ -143,12 +172,23 @@ fn again(fate: &Result<Fate, String>) -> bool {
 /// notice waits for it. Rule 5.
 fn send(state: Shared, owner: Owner, notice: Notice) {
     tokio::spawn(async move {
-        let request = &Frame { agent: reference::Agent::TemplateIndex { template: owner.template.clone(), index: owner.index }, message: Message::Chat { content: vec![ContentBlock::text(text(&notice.puppets))] }, watch: None, relay: None };
-        let fate = state.civilization.open(&state.client, "the notice", |handle| async move { execute(&handle, request).await }).await;
-        if again(&fate) {
-            if let Ok(pool) = state.store.pool(&state.client).await {
-                let _ = queue::untell(pool, &owner, &notice).await;
-            }
+        let request = &Frame {
+            justification: Some(format!("To tell the agent {owner} that its puppets have unread messages.")),
+            relay: None,
+            agent: reference::Agent::TemplateIndex { template: owner.template.clone(), index: owner.index },
+            message: Message::Chat { content: vec![ContentBlock::text(text(&notice.puppets))] },
+            watch: None,
+        };
+        let fate = fate(state.civilization.ask(&state.client, |handle| async move { execute(&handle, request).await }).await);
+        let Ok(pool) = state.store.pool(&state.client).await else { return };
+        // What cannot be kept here is only what is told of the notice.
+        let _ = match &fate {
+            Fate::Through => queue::refused(pool, &owner, None).await,
+            Fate::Refused(why) => queue::refused(pool, &owner, Some(why)).await,
+            Fate::Again => queue::untell(pool, &owner, &notice).await,
+            Fate::Unknown => Ok(()),
+        };
+        if fate == Fate::Again {
             state.wake.notify_one();
         }
     });
@@ -186,11 +226,16 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_is_sent_again_only_where_it_was_not_delivered_and_not_refused() {
-        assert!(again(&Err("the civilization could not be reached".to_string())));
-        assert!(!again(&Ok(Fate::Delivered)));
-        assert!(!again(&Ok(Fate::Forbidden)));
-        assert!(!again(&Ok(Fate::NoChat)));
+    fn a_notice_is_sent_again_only_where_it_reached_nobody_and_was_not_refused() {
+        let error = || diverge_sdk::shared::error::Error(json!("it did not start"));
+        assert_eq!(fate(Ok(Answer::Delivered)), Fate::Through);
+        assert_eq!(fate(Err(Fault::Settled("the civilization could not be reached".to_string()))), Fate::Again);
+        assert_eq!(fate(Ok(Answer::Error(error()))), Fate::Again);
+        assert_eq!(fate(Ok(Answer::UnauthorizedWithError(error()))), Fate::Again);
+        assert_eq!(fate(Err(Fault::Lost("the connection ended".to_string()))), Fate::Unknown);
+        assert_eq!(fate(Ok(Answer::Unauthorized)), Fate::Refused("this Puppeteer is not authorized to message the agent that has these puppets".to_string()));
+        assert_eq!(fate(Ok(Answer::UnauthorizedWithMessage("ask first".to_string()))), Fate::Refused("this Puppeteer is not authorized to message the agent that has these puppets: ask first".to_string()));
+        assert!(matches!(fate(Ok(Answer::NoChat)), Fate::Refused(_)));
     }
 
     #[test]

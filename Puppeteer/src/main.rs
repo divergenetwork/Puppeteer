@@ -19,6 +19,7 @@
 //! | path | what it is | where |
 //! |---|---|---|
 //! | `POST /register` | the registration, once | [`register`] |
+//! | `POST /authorizer` | what this tool's puppets may do | [`authorizer`] |
 //! | `/mcp` | the MCP server: the tools an agent calls | [`mcp`] |
 //! | `GET /api/puppet` | the stream a puppet opens to this tool | [`link`] |
 //!
@@ -38,10 +39,12 @@
 //! registered.
 
 mod arguments;
+mod authorizer;
 mod caller;
 mod commands;
 mod civilization;
 mod decision;
+mod fault;
 mod link;
 mod mcp;
 mod notices;
@@ -110,9 +113,14 @@ async fn serve() {
     sessions.session_config.keep_alive = None;
     sessions.session_config.init_timeout = None;
     let served = state.clone();
-    let mcp = StreamableHttpService::new(move || Ok(mcp::Server(served.clone())), Arc::new(sessions), StreamableHttpServerConfig::default());
+    let mcp = StreamableHttpService::new(move || Ok(mcp::Server(served.clone())), Arc::new(sessions), StreamableHttpServerConfig::default().with_max_request_body_bytes(usize::MAX));
+    // No limit on a request here or at the MCP server above: the
+    // civilization's own, 64 MiB for each message, is the only one.
     let app = axum::Router::new()
         .route("/register", axum::routing::post(register::register))
+        .route("/authorizer", axum::routing::post(authorizer::authorize))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state(state.clone())
         .nest_service("/mcp", mcp)
         .merge(link::routes(state));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
@@ -135,6 +143,7 @@ mod tests {
         let document = serde_json::to_value(&document).expect("the document is JSON");
         assert_eq!(document["type"], "tool");
         assert_eq!(document["name"], NAME);
+        assert_eq!(document["authorizer"], true);
         assert_eq!(document["schema"], serde_json::to_value(schemars::schema_for!(Arguments)).expect("the schema is JSON"));
     }
 }

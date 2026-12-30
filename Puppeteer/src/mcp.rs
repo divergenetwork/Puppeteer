@@ -16,10 +16,9 @@ use crate::state::Shared;
 use crate::{NAME, caller, commands, notices, read, runs, say, tools};
 
 /// Every tool's name, in the order they are listed.
-pub const NAMES: [&str; 23] = [
+pub const NAMES: [&str; 22] = [
     "create_puppet",
     "list_puppets",
-    "get_puppet_arguments",
     "add_tool",
     "remove_tool",
     "delete_puppet",
@@ -47,112 +46,91 @@ pub fn all() -> Vec<Tool> {
     vec![
         tool::<tools::Create>(
             "create_puppet",
-            "Make a puppet for the agent that calls this: an agent with no model, which does nothing of its own and only what the agent that made it has it do, through this tool. To everything else on the civilization it is an agent like any other: it is served tools, sent messages and asked for decisions. \
-             `mode` is required, and is how it is kept running: `eager`, always, so that it is reached at any time and may begin a run of its own; or `lazy`, only while something holds it, as when it is sent a message, so that it is reached only during a run. \
-             `tools` is the tools it is given, beside this one: each a tool template that exists on the civilization, by its id, 64 hex digits. This tool gives only the tool templates it is itself allowed, and one it is not allowed, or that does not exist, is this tool's error, and no puppet is made. `add_tool` and `remove_tool` change a puppet's tools afterwards. A puppet has 128 MiB of memory and 256 MiB of disk: `extra_memory` and `extra_disk` are bytes beyond those, 0 where absent, and cannot be changed afterwards. \
-             Answers `template` and `index`, which together name the puppet to every tool here, as they name it on the civilization: the template is an id, and the index counts the agents of that template. Two puppets made with the same mode and extras are of one template, whatever tools each has; made with any of those different, they are of two. It answers also `mode`; `memory` and `disk`, what the puppet has in all, in bytes; and `tools`, the tool templates it was given.",
+            "Make a puppet: an agent with no model, which does nothing of its own and only what you have it do through this tool. To everyone else it is an agent like any other: it has tools, is sent messages and is asked for decisions. `mode` is `eager`, kept running, so it is always reached and can begin a run of its own; or `lazy`, running only while something holds it, so it is reached only during a run. Answers `template` and `index`, which name the puppet to every tool here. Where a tool cannot be given, no puppet is made. The extras cannot be changed later; the tools can, with `add_tool` and `remove_tool`.",
         ),
         tool::<tools::List>(
             "list_puppets",
-            "The puppets the calling agent made, and no other agent's, as `puppets`, by `template` and by `index` in each: each with `template` and `index`, which together name it; `mode`, `eager` or `lazy`; `memory` and `disk`, in bytes; `created`; and `queued`, how many things it was handed are in its queue, for `read_messages` to read. \
-             Each has also what the civilization says of it at this moment, where it said: `running`, whether its container is up; `in_run`, whether it is in a run; and `tools`, the tool templates it was given, by id, beside this tool. A puppet is deleted only while `in_run` is false. Where the puppet itself says it is in a run, over its stream to this tool, `run` is the kind of run: `chat`, `structured_decisions` or `autonomous`. \
-             `template` lists only the puppets of that template. `count` is how many to answer at most, 50 where absent. `more_after` says there are more: ask again, with `template`, and `after` the last `index` answered. `before` asks for the page that ends just before one. `after` and `before` are taken only with `template`.",
+            "Your puppets, by `template` and `index`: each with its `mode`, `memory`, `disk`, `created`, and `queued`, how many things wait for `read_messages`; and, as they are now, `running`, `in_run`, `tools`, the tool templates given to it, and `run`, the kind of run it is in: `chat`, `structured_decisions` or `autonomous`. `live_error` is there where the present state could not be read, and `notices_error` where you could not be told of a queue, each saying why. Where `more_after` is true, ask again with `template` and `after` the last `index`.",
         ),
-        tool::<tools::One>(
-            "get_puppet_arguments",
-            "The arguments a puppet the calling agent made was made with, by its `template` and `index` as `list_puppets` gives them. Answers `arguments`: `puppeteer`, this tool as the puppet declares it. They are the template's, so every puppet of one template has the same. The tools a puppet was given are no argument: `list_puppets` states them.",
-        ),
-        tool::<tools::Tooling>(
+        tool::<tools::Give>(
             "add_tool",
-            "Give a puppet the calling agent made a tool: `tool`, a tool template that exists on the civilization, by its id, 64 hex digits. `template` and `index` name the puppet, as `list_puppets` gives them. The puppet has the tool from then on, in a run or out of one: where it is running it is served the tool at once, and `list_tools` shows it. A tool it has already is left as it is. \
-             This tool gives only the tool templates it is itself allowed: one it is not allowed, and one the civilization has no template of, are this tool's error, and nothing is done. Answers `added`, true.",
+            "Give a puppet a tool, by the id of a tool template that is on the civilization, in a run or out of one. A puppet that is running has it at once. One it has already is left as it is.",
         ),
         tool::<tools::Tooling>(
             "remove_tool",
-            "Take a tool from a puppet the calling agent made: `tool`, the tool template, by its id, as `list_puppets` states the ones the puppet was given. `template` and `index` name the puppet. The puppet has the tool no more, in a run or out of one. \
-             A tool the puppet is in the middle of a call or a read into is not taken: that is this tool's error, and nothing is done until the call is answered. This tool itself is not one of them, and is never taken. Answers `removed`, true.",
+            "Take a tool from a puppet, in a run or out of one. The tool keeps its data, and has it still where the puppet is given it again. One the puppet is in the middle of calling is not taken.",
         ),
-        tool::<tools::One>(
+        tool::<tools::Delete>(
             "delete_puppet",
-            "Delete a puppet the calling agent made, by its `template` and `index` as `list_puppets` gives them: its container is stopped, an eager one's as a lazy one's, and it is gone from the civilization, with any tool that was its alone. It cannot be undone. \
-             A puppet is deleted only while it is in no run: one that is in a run is this tool's error, and nothing is done. Answers `deleted`, true.",
+            "Delete a puppet, with every tool that is its alone and their data. It cannot be undone. A puppet in a run is not deleted: end its run first.",
         ),
         tool::<commands::Listing>(
             "list_tools",
-            "The tools a puppet the calling agent made is served, as that puppet sees them: this tool and the tools it was given, each under the name it calls it by. `template` and `index` name the puppet, as `list_puppets` gives them. The puppet itself asks, so the answer is what an agent in its place is answered. \
-             Answers what MCP answers: `tools`, each with its `name`, `description` and `inputSchema`, and `nextCursor` where there are more: ask again with `cursor` that. A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run. A list that changes afterwards is not told: ask again to have it.",
+            "The tools a puppet is served, as the puppet sees them, as MCP answers: `tools`, and `nextCursor` where there are more. A lazy puppet answers only while it is in a run.",
         ),
         tool::<commands::Calling>(
             "call_tool",
-            "Have a puppet the calling agent made call one of the tools it is served: `name`, as `list_tools` gives it, with `arguments`, an object. `template` and `index` name the puppet. The puppet itself calls, so the tool called sees the puppet as its caller. \
-             The puppet must be in a run, eager or lazy: one that is in none is this tool's error, and nothing is called. The call is said in that run as it is made, and the tool's response is said in it when it comes, so both are in the puppet's log as any agent's tool call is. Several calls may be made at once. \
-             Answers the called tool's result, as MCP shapes it: `content`, `structuredContent` where it has one, and `isError`, true where the called tool itself refused or failed. A call that could not be made at all is this tool's error.",
+            "Have a puppet call one of its tools. The puppet itself calls, so the tool sees the puppet as its caller. It must be in a run, and the call and its response are said in that run. Answers the tool's own result.",
         ),
         tool::<commands::Listing>(
             "list_resources",
-            "The resources a puppet the calling agent made is served, as that puppet sees them. `template` and `index` name the puppet, as `list_puppets` gives them. Answers what MCP answers: `resources`, each with its `uri` and `name`, and `nextCursor` where there are more: ask again with `cursor` that. \
-             A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run. A list that changes afterwards is not told: ask again to have it.",
+            "The resources a puppet is served, as the puppet sees them, as MCP answers: `resources`, and `nextCursor` where there are more. A lazy puppet answers only while it is in a run.",
         ),
         tool::<commands::Reading>(
             "read_resource",
-            "Have a puppet the calling agent made read one of the resources it is served: `uri`, as `list_resources` gives it. `template` and `index` name the puppet. The puppet itself reads, so what serves the resource sees the puppet as its caller. Answers what MCP answers: `contents`. \
-             A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run.",
+            "Have a puppet read one of its resources, as MCP answers: `contents`. A lazy puppet reads only while it is in a run.",
         ),
         tool::<say::Text>(
             "send_text_content",
-            "Have a puppet the calling agent made say `text` in the run it is in, as an agent says its answer. `template` and `index` name the puppet, as `list_puppets` gives them. It is in the puppet's log, and reaches whoever watches the run. A puppet that is in no run is this tool's error, and nothing is said. It does not end the run. Answers `sent`, true.",
+            "Have a puppet say text as its answer, in the run it is in. It must be in a run, and the run does not end by it.",
         ),
         tool::<say::Text>(
             "send_reasoning",
-            "Have a puppet the calling agent made say `text` in the run it is in as its reasoning, and not as its answer. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+            "Have a puppet say text as its reasoning, in the run it is in.",
         ),
         tool::<say::Media>(
             "send_image_content",
-            "Have a puppet the calling agent made produce an image in the run it is in: `data`, its bytes in base64, and `mime_type`, as `image/png`. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+            "Have a puppet produce an image, in the run it is in.",
         ),
         tool::<say::Media>(
             "send_audio_content",
-            "Have a puppet the calling agent made produce audio in the run it is in: `data`, its bytes in base64, and `mime_type`, as `audio/wav`. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+            "Have a puppet produce audio, in the run it is in.",
         ),
         tool::<say::Text>(
             "send_refusal",
-            "Have a puppet the calling agent made say `text` in the run it is in as a refusal: that it will not do what it was asked. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+            "Have a puppet say, in the run it is in, that it will not do what it was asked.",
         ),
         tool::<say::Decision>(
             "send_structured_decision",
-            "Have a puppet the calling agent made answer a structured decision it was handed, in the run it was handed it in. `template` and `index` name the puppet, and `key` the decision, as `read_messages` gives it. A run a decision started takes more decisions while it is open, each read with `read_messages`, and each is answered by its own key, in any order. It is said only as that answer: the puppet must be in a run of the kind `structured_decisions`, which `list_puppets` states, must have been handed that decision in it, and must not have answered it already. `decisions` has an answer for every question it was asked and for no other, by the question's `id`, each as probabilities from 0 to 1: a yes or no as `{\"noul\": 0.8}`, how likely yes is; a choice as `{\"probabilities\": {\"red\": 0.7, \"blue\": 0.3}}`, one for every option by its value; a score as `{\"probabilities\": [0.1, 0.2, 0.7]}`, one for every level in order. A choice's probabilities sum to 1, and a score's do. Answers that are not answers to those questions are this tool's error, with which question and why, and nothing is said. It does not end the run. Answers `sent`, true.",
+            "Have a puppet answer a structured decision it was handed, in the run it was handed it in, once. `key` is the decision's, as `read_messages` gives it. A decision's run takes more decisions while it is open, each answered by its own key, in any order. Answers that do not fit the questions are refused, with why, and nothing is said. The run does not end by it.",
         ),
         tool::<say::Notification>(
             "send_notification",
-            "Have a puppet the calling agent made put a notification in the run it is in: `message`, any JSON, for whoever reads its log. It is never a fatal one, which would be the run's last word. `template` and `index` name the puppet. A puppet that is in no run is this tool's error, and nothing is said. Answers `sent`, true.",
+            "Have a puppet put a note in the run it is in, for whoever reads its log.",
         ),
         tool::<tools::One>(
             "end_run",
-            "End the run a puppet the calling agent made is in. `template` and `index` name the puppet, as `list_puppets` gives them. A puppet ends no run itself: a run stays open, and the puppet in it, until this ends it. Whoever watches the run sees it end, and the puppet may then be deleted, be handed its next message, or begin a run of its own. A puppet that is in no run is this tool's error. Answers `ended`, true.",
+            "End the run a puppet is in. A run stays open until you end it, and whoever sent the puppet something waits until then.",
         ),
         tool::<tools::One>(
             "start_autonomous_run",
-            "Have an eager puppet the calling agent made begin a run of its own: a run nobody handed it anything for, in which it may then be had to say things and call tools. `template` and `index` name the puppet. A lazy puppet, and a puppet that is in a run already, are this tool's error, and the puppet is asked nothing. It answers when the puppet is in that run, and waits for as long as that takes, with no time limit. Where another run begins first, because a message or a decision reached the puppet before its own run did, or where the puppet could not ask for one, that is this tool's error: the puppet is in no run of its own, and `list_puppets` says what it is in. Answers `started`, true.",
+            "Have an eager puppet that is in no run begin one of its own, in which it can say things and call tools. Answers once it is in that run, however long that takes. Where a message or a decision reaches the puppet first, that run begins instead, and this is an error.",
         ),
         tool::<runs::Kill>(
             "kill_puppet",
-            "Kill a puppet the calling agent made: its program ends where it stands, and its container with it, as an agent's that crashed. `template` and `index` name the puppet, as `list_puppets` gives them. It is not deleted: the civilization takes it as any agent whose container exited on its own, so an eager puppet is started again, new and in no run, and a lazy one stays down until it is next handed something. \
-             A puppet that is in a run is killed only with `notification`, any JSON, which it says in that run as a fatal notification, the run's last word, for whoever reads its log; one killed in a run without it is this tool's error, and the puppet lives. A puppet that is in no run is killed only without `notification`; one killed in no run with it is this tool's error, and the puppet lives. \
-             A puppet is reached only while its stream to this tool is open: an eager puppet's always is, and a lazy puppet's only while it is in a run. Answers `killed`, true, once the puppet has said it is dying.",
+            "End a puppet's program where it stands, as a crash does. It is not deleted: an eager puppet is started again, in no run, and a lazy one stays down until it is next handed something. A lazy puppet is reached only while it is in a run.",
         ),
         tool::<read::Read>(
             "read_messages",
-            "Read what a puppet the calling agent made was handed, from its queue. `template` and `index` name the puppet, as `list_puppets` gives them. Everything a puppet is handed is kept in its queue until it is read here: each message of a chat, each message that joins a run, and each structured decision. They are read first in, first out, each once: `count` is how many to read at most, 1 where absent. \
-             Answers `messages`, each as it was handed: a message as `type` `chat` with its `content`, and a decision as `type` `structured_decisions` with its `content` and `questions`; each with its `key`, the sender's handle on it; `received`, when it came; and `in_run`, whether the puppet is still in the run it came in. Where it is, the puppet says the thing back in that run as it is read, which is where its log has it and what its sender is answered with first; what the puppet is then had to say there answers it, a decision's with `send_structured_decision`. Where it is not, that run is over and nothing said now answers it. It answers also `remaining`, how many the queue holds after these. \
-             A queue is read whether or not the puppet is reached. The calling agent is told that a queue holds something by a message: `<Puppeteer>`, a line for each puppet as `Puppet {template}.{index} has {n} messages in its queue`, and `</Puppeteer>`; at most one every 60 seconds, and none while it is muted with `mute`.",
+            "Read what a puppet was handed, from its queue: first in, first out, each once. Everything it is handed waits there until you read it. Each of `messages` is a message, `type` `chat`, with its `content`; or a decision, `type` `structured_decisions`, with its `content` and `questions`. Each has its `key`, `received`, and `in_run`, whether the puppet is still in the run it came in: where it is, what the puppet is then had to say there answers it, and where it is not, nothing does. `remaining` is how many are left. You are told that a queue holds something by a message, at most once every 60 seconds, unless you `mute` it.",
         ),
         tool::<notices::Mute>(
             "mute",
-            "Hold back the messages this tool sends the calling agent to tell it that its puppets' queues hold something, for `seconds` from now: from 1 to 86400, which is 24 hours. Nothing is lost: the queues keep what comes and are read with `read_messages` all the same, and what came meanwhile is told in one message when the mute ends. Muting again during a mute takes its place: the mute then ends when the newer says, sooner or later than the older. Answers `muted`, true, and `until`, when the mute ends, in seconds since 1970.",
+            "Hold back the messages that tell you of your puppets' queues. Nothing is lost: what comes meanwhile is told in one message when the mute ends. A new mute replaces the one before. Answers `until`, in seconds since 1970.",
         ),
         tool::<notices::Unmute>(
             "unmute",
-            "End the calling agent's mute now: what came into its puppets' queues meanwhile is told in one message, no sooner than 60 seconds after the last one. An agent that is not muted is left as it is. It takes no parameters. Answers `muted`, false.",
+            "End your mute now.",
         ),
     ]
 }
@@ -166,7 +144,6 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObje
         Ok(match name {
             "create_puppet" => tools::create(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "list_puppets" => tools::list(state, caller::agent(meta)?, parameters(arguments)?).await?,
-            "get_puppet_arguments" => tools::arguments(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "add_tool" => tools::add_tool(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "remove_tool" => tools::remove_tool(state, caller::agent(meta)?, parameters(arguments)?).await?,
             "delete_puppet" => tools::delete(state, caller::agent(meta)?, parameters(arguments)?).await?,
@@ -197,9 +174,14 @@ async fn call(state: &Shared, name: &str, arguments: JsonObject, meta: &MetaObje
     }
 }
 
-/// A tool, its input schema the JSON Schema of its parameters.
+/// A tool, its input schema the JSON Schema of its parameters. What the
+/// schema says of itself is left out: every agent that has this tool reads
+/// all of this, and the description says it already.
 fn tool<P: JsonSchema>(name: &'static str, description: &'static str) -> Tool {
-    let schema = serde_json::to_value(schemars::schema_for!(P)).ok().and_then(|value| value.as_object().cloned()).unwrap_or_default();
+    let mut schema = serde_json::to_value(schemars::schema_for!(P)).ok().and_then(|value| value.as_object().cloned()).unwrap_or_default();
+    for member in ["$schema", "title", "description"] {
+        schema.remove(member);
+    }
     Tool::new(name, description, Arc::new(schema))
 }
 

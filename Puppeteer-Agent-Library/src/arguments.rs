@@ -2,7 +2,6 @@
 //! template. The Puppeteer tool writes both, when it makes the
 //! template; no agent states them.
 
-use diverge_sdk::shared::containers::dependencies::Template;
 use serde::{Deserialize, Serialize};
 
 // Every member is stated here and nowhere else: `--schema` prints this
@@ -12,13 +11,12 @@ use serde::{Deserialize, Serialize};
 //
 // The doc comments here are the schema's descriptions.
 
-/// The Puppeteer tool the puppet belongs to. That tool writes this
-/// when it makes the puppet: nobody else has a reason to.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+/// The Puppeteer tool the puppet belongs to. That tool writes this when
+/// it makes the puppet: nobody else has a reason to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Arguments {
-    /// The Puppeteer tool this puppet belongs to, as a tool template:
-    /// its image, what it gets and what it is made with. The puppet
-    /// does what that tool tells it, and nothing else.
-    pub puppeteer: Template,
+    /// The Puppeteer tool, by its tool template's id. The puppet does
+    /// what that tool tells it, and nothing else.
+    pub puppeteer: String,
 }

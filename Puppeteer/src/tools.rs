@@ -1,6 +1,5 @@
-//! `create_puppet`, `list_puppets`, `get_puppet_arguments`,
-//! `add_tool`, `remove_tool` and `delete_puppet`: a puppet of the
-//! calling agent's own.
+//! `create_puppet`, `list_puppets`, `add_tool`, `remove_tool` and
+//! `delete_puppet`: a puppet of the calling agent's own.
 //!
 //! The rules:
 //!
@@ -13,26 +12,32 @@
 //!    an id, and its `index` among the agents of that template. Two
 //!    puppets made with the same mode and extras are of one template,
 //!    whatever tools each has.
-//! 5. **A puppet's tools are on its record**, each by its tool
-//!    template's id, and are this tool's to put there and take away:
-//!    at the puppet's making, and at any time after, in a run or out
-//!    of one. Which tool templates it may give is its own arguments'
-//!    to say, and the civilization holds it to that.
-//! 4. **A puppet is deleted only while it is in no run.** The civilization
+//! 4. **A puppet's tools are attached to it**, each by its tool
+//!    template's id, and are this tool's to attach and detach: at the
+//!    puppet's making, and at any time after, in a run or out of one.
+//!    Which it may give is this tool's own authorizer's to say.
+//! 5. **A puppet is deleted only while it is in no run.** The civilization
 //!    deletes no agent that is in one, and this tool ends none to
 //!    delete it. An eager puppet is deleted as a lazy one is: the
 //!    civilization keeps it running no longer, and stops it.
+//! 6. **What a making that did not finish left is deleted** the next time
+//!    a puppet is made or listed: see [`sweep`]. The names of those being
+//!    made now are held in memory, so that none is taken for one of
+//!    these, however long its making takes.
 
+use std::collections::HashMap;
 use std::hash::{BuildHasher as _, Hasher as _};
 
 use puppeteer_agent_library::Mode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::link::Key;
 use crate::page::{self, Asked};
 use crate::puppets::{Owner, Puppet, word};
 use crate::state::Shared;
-use crate::{puppet, register};
+use crate::fault::Fault;
+use crate::puppet::{self, Why};
 
 /// `create_puppet`'s parameters.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -46,12 +51,14 @@ pub struct Create {
     /// Absent, none.
     #[serde(default)]
     pub tools: Vec<String>,
-    /// Memory beyond the puppet's own 128 MiB, in bytes. Absent, 0.
+    /// Memory beyond the puppet's own 96 MiB, in bytes. Absent, 0.
     #[serde(default)]
     pub extra_memory: Option<u64>,
     /// Disk beyond the puppet's own 256 MiB, in bytes. Absent, 0.
     #[serde(default)]
     pub extra_disk: Option<u64>,
+    /// Why you want this puppet: read by what authorizes it.
+    pub justification: String,
 }
 
 /// `list_puppets`' parameters.
@@ -75,29 +82,52 @@ pub struct List {
     pub count: Option<u64>,
 }
 
-/// One puppet and one tool template: the parameters of `add_tool` and
-/// of `remove_tool`.
+/// `add_tool`'s parameters.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Give {
+    /// The puppet's template, by its id.
+    pub template: String,
+    /// The puppet's index.
+    pub index: u64,
+    /// The tool template, by its id, 64 hex digits.
+    pub tool: String,
+    /// Why the puppet should have it: read by what authorizes it.
+    pub justification: String,
+}
+
+/// `remove_tool`'s parameters.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Tooling {
-    /// The puppet's template, by its id, as `create_puppet` answered
-    /// it and `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// The tool template, by its id, 64 hex digits.
     pub tool: String,
 }
 
-/// One puppet, named: the parameters of `get_puppet_arguments` and of
-/// `delete_puppet`.
+/// `delete_puppet`'s parameters.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Delete {
+    /// The puppet's template, by its id.
+    pub template: String,
+    /// The puppet's index.
+    pub index: u64,
+    /// Why it should go: read by what authorizes it.
+    pub justification: String,
+}
+
+/// One puppet, named: the parameters of `end_run` and of
+/// `start_autonomous_run`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct One {
-    /// The puppet's template, by its id, as `create_puppet` answered
-    /// it and `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
 }
 
@@ -132,7 +162,7 @@ fn tools(asked: Vec<String>) -> Result<Vec<String>, String> {
 
 /// A puppet, as `list_puppets` states it, with what the civilization says
 /// of it now where it said: whether it is running and in a run, and
-/// `tools`, the tool templates its record lists, by id. And the kind
+/// `tools`, the tool templates attached to it, by id. And the kind
 /// of run the puppet says it is in, where it is in one.
 fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>, queued: u64) -> Value {
     let mut stated = json!({
@@ -155,16 +185,44 @@ fn stated(puppet: &Puppet, found: Option<puppet::Found>, run: Option<&str>, queu
     stated
 }
 
-/// Delete what is left of every creation that died with its
-/// container: a puppet kept with no number for longer than a creation
-/// takes. One the civilization no longer has, or never had, is forgotten;
-/// one that cannot be deleted yet is left for the next time. Nothing
-/// here fails the call it is made in.
-async fn sweep(state: &Shared) {
-    for left in state.store.abandoned(&state.client).await.unwrap_or_default() {
-        if matches!(puppet::delete(state, puppet::named(&left.agent_name, None)).await, Ok(puppet::Deleted::Gone)) {
-            let _ = state.store.forget(&state.client, &left.agent_name).await;
+/// Delete what is left of the puppet named `agent_name`, of `owner`, whose
+/// making did not finish, and forget it. The caller has its name among the
+/// [`spared`](crate::state::State::spared) already, and it stays there only
+/// where the civilization would not have it deleted: that is not asked
+/// again while this program runs. Anything else that keeps it is tried
+/// again at the next [`sweep`].
+async fn clean(state: &Shared, owner: &Owner, agent_name: &str) {
+    let refused = match puppet::delete(state, owner, puppet::named(agent_name, None), Why::Unfinished).await {
+        Ok(puppet::Deleted::Gone) => {
+            let _ = state.store.forget(&state.client, agent_name).await;
+            false
         }
+        Ok(puppet::Deleted::Active) => false,
+        Err(fault) => {
+            eprintln!("what is left of a puppet could not be deleted: {fault}");
+            matches!(fault, Fault::Settled(_))
+        }
+    };
+    if !refused {
+        state.spared.lock().await.remove(agent_name);
+    }
+}
+
+/// Delete what is left of every making that did not finish: rule 6.
+/// Nothing here fails the call it is made in.
+async fn sweep(state: &Shared) {
+    // The names are held while the table is read. A making has its name
+    // here before its row is written and until after its row says it is
+    // whole, so a row that is not whole and whose name is not here is no
+    // making's.
+    let left = {
+        let mut spared = state.spared.lock().await;
+        let mut left = state.store.unfinished(&state.client).await.unwrap_or_default();
+        left.retain(|(_, agent_name)| spared.insert(agent_name.clone()));
+        left
+    };
+    for (owner, agent_name) in left {
+        clean(state, &owner, &agent_name).await;
     }
 }
 
@@ -177,9 +235,9 @@ async fn sweep(state: &Shared) {
 ///    as the one it belongs to. One the same is used again, and one
 ///    that was deleted is made again.
 /// 2. The puppet is kept before the civilization is asked to make it, so
-///    that one half made is not lost: see
-///    [`puppets`](crate::puppets).
-/// 3. It is made from the template, and tagged as this tool's.
+///    that one half made is not lost, and an eager one that opens its
+///    stream at once is known: see [`puppets`](crate::puppets).
+/// 3. It is made from the template.
 /// 4. It is given each tool asked for, in order. One that cannot be
 ///    given ends the making there.
 /// 5. A failure at any step is this tool's error, and no puppet is
@@ -192,38 +250,49 @@ pub async fn create(state: &Shared, owner: Owner, parameters: Create) -> Result<
     if !puppet::released(mode) {
         return Err(format!("this Puppeteer tool was built before the {} puppet's image was released, and has no image to make one of: a later release of it does", word(mode)));
     }
-    let (own, tag) = (register::own()?, register::tag()?);
+    let own = state.own.get().ok_or("this Puppeteer is not registered yet")?;
     let given = tools(parameters.tools)?;
+    let reason = parameters.justification.as_str();
     let (extra_memory, extra_disk) = (parameters.extra_memory.unwrap_or(0), parameters.extra_disk.unwrap_or(0));
     sweep(state).await;
     // Rule 1.
-    let made = puppet::template(mode, extra_memory, extra_disk, own);
-    let arguments = made.arguments.clone();
-    let template = puppet::make_template(state, made).await.map_err(|why| format!("no puppet was made: {why}"))?;
+    let template = puppet::make_template(state, &owner, reason, puppet::template(mode, extra_memory, extra_disk, own)).await.map_err(|why| format!("no puppet was made: {why}"))?;
     // Rule 2.
-    let kept = Puppet { agent_name: agent_name(mode), mode, template: template.clone(), index: None, extra_memory, extra_disk, arguments, created: 0 };
-    state.store.begin(&state.client, &owner, &kept).await?;
+    let kept = Puppet { agent_name: agent_name(mode), mode, template: template.clone(), index: None, extra_memory, extra_disk, created: 0 };
+    state.spared.lock().await.insert(kept.agent_name.clone());
+    if let Err(why) = state.store.begin(&state.client, &owner, &kept).await {
+        state.spared.lock().await.remove(&kept.agent_name);
+        return Err(format!("no puppet was made: {why}"));
+    }
     // Rule 3.
-    let mut outcome = puppet::make(state, &template, &kept.agent_name, &tag).await;
+    let mut outcome = puppet::make(state, &owner, reason, &template, &kept.agent_name).await;
     // Rule 4.
     if let Ok(index) = outcome {
         for tool in &given {
-            if let Err(refused) = puppet::give(state, puppet::named(&kept.agent_name, Some((&template, index))), tool).await {
+            if let Err(refused) = puppet::give(state, &owner, reason, puppet::named(&kept.agent_name, Some((&template, index))), tool).await {
                 outcome = Err(puppet::Unmade { left: true, why: format!("it could not be given the tool {tool}: {refused}") });
                 break;
             }
         }
     }
+    if let Ok(index) = outcome
+        && let Err(why) = state.store.created(&state.client, &kept.agent_name, index).await
+    {
+        outcome = Err(puppet::Unmade { left: true, why });
+    }
     match outcome {
         Ok(index) => {
-            state.store.created(&state.client, &kept.agent_name, index).await?;
+            state.spared.lock().await.remove(&kept.agent_name);
             // Rule 6.
             Ok(json!({ "template": template, "index": index, "mode": word(mode), "memory": puppet::MEMORY.saturating_add(extra_memory), "disk": puppet::DISK.saturating_add(extra_disk), "tools": given }))
         }
         // Rule 5.
         Err(unmade) => {
-            if !unmade.left || matches!(puppet::delete(state, puppet::named(&kept.agent_name, None)).await, Ok(puppet::Deleted::Gone)) {
+            if unmade.left {
+                clean(state, &owner, &kept.agent_name).await;
+            } else {
                 let _ = state.store.forget(&state.client, &kept.agent_name).await;
+                state.spared.lock().await.remove(&kept.agent_name);
             }
             Err(format!("no puppet was made: {}", unmade.why))
         }
@@ -235,7 +304,9 @@ pub async fn create(state: &Shared, owner: Owner, parameters: Create) -> Result<
 /// `more_after`. Each has what is kept of it, and `running`, `in_run`
 /// and `tools`, what the civilization says of it at this moment, where it
 /// said, and `queued`, how many things it was handed are in its
-/// queue.
+/// queue. Where the civilization did not say, `live_error` is why. Where
+/// the agent's last notice was refused, `notices_error` is why: see
+/// [`notices`](crate::notices).
 ///
 /// `after` and `before` are indices, and an index is one template's:
 /// they are taken only with `template`.
@@ -252,22 +323,33 @@ pub async fn list(state: &Shared, owner: Owner, parameters: List) -> Result<Valu
         Ok((sorted.partition_point(|puppet| puppet.index < Some(index)), sorted.partition_point(|puppet| puppet.index <= Some(index))))
     })?;
     // How many things each was handed are in its queue.
-    let queued = crate::queue::queued(state.store.pool(&state.client).await?, &owner).await?;
+    let pool = state.store.pool(&state.client).await?;
+    let queued = crate::queue::queued(pool, &owner).await?;
+    // What the civilization says is beside what is kept, and a puppet is
+    // listed without it where the civilization did not say.
+    let keys: Vec<Key> = page.iter().filter_map(|kept| Some((kept.template.clone(), kept.index?))).collect();
+    let (mut found, live_error) = match puppet::found(state, &owner, &keys).await {
+        Ok(found) => (found, None),
+        Err(fault) => (HashMap::new(), Some(fault.to_string())),
+    };
     let mut stating = Vec::with_capacity(page.len());
-    for kept in &page {
-        // What the civilization says is beside what is kept, and a puppet is
-        // listed without it where the civilization did not say.
-        let found = match kept.index {
-            Some(index) => puppet::get(state, puppet::named(&kept.agent_name, Some((&kept.template, index)))).await.ok().flatten(),
-            None => None,
-        };
+    for (kept, key) in page.iter().zip(&keys) {
         // What kind of run it is in, the puppet itself says, over its
         // stream.
-        let run = kept.index.and_then(|index| state.links.of(&(kept.template.clone(), index))).and_then(|link| link.running());
-        let queued = kept.index.and_then(|index| queued.get(&(kept.template.clone(), index))).copied().unwrap_or(0);
-        stating.push(stated(kept, found, run.as_ref().map(|running| running.kind()), queued));
+        let run = match state.links.of(key).await {
+            Some(link) => link.running().await,
+            None => None,
+        };
+        stating.push(stated(kept, found.remove(key), run.as_ref().map(|running| running.kind()), queued.get(key).copied().unwrap_or(0)));
     }
-    Ok(page::answered("puppets", stating, more_before, more_after))
+    let mut answer = page::answered("puppets", stating, more_before, more_after);
+    if let Some(why) = live_error {
+        answer["live_error"] = json!(why);
+    }
+    if let Some(why) = crate::queue::refusal(pool, &owner).await? {
+        answer["notices_error"] = json!(why);
+    }
+    Ok(answer)
 }
 
 /// The calling agent's puppet `one`, or that it has none such.
@@ -276,39 +358,31 @@ async fn kept(state: &Shared, owner: &Owner, one: &One) -> Result<Puppet, String
     state.store.one(&state.client, owner, template, one.index).await?.ok_or_else(|| format!("this agent has no puppet {} of the template {template}: `list_puppets` lists the ones it has", one.index))
 }
 
-/// `get_puppet_arguments`: the arguments the calling agent's puppet
-/// was made with, as `arguments`: `puppeteer`, this tool as the
-/// puppet declares it. They are its template's, so every puppet of
-/// one template has the same.
-pub async fn arguments(state: &Shared, owner: Owner, parameters: One) -> Result<Value, String> {
-    Ok(json!({ "arguments": kept(state, &owner, &parameters).await?.arguments }))
-}
-
-/// The calling agent's puppet and the tool template a [`Tooling`]
-/// names, as the civilization is asked about them.
-async fn tooling(state: &Shared, owner: &Owner, parameters: &Tooling) -> Result<(diverge_sdk::civilization::reference::Agent, String), String> {
-    let tool = id("`tool`", &parameters.tool)?;
-    let kept = kept(state, owner, &One { template: parameters.template.clone(), index: parameters.index }).await?;
-    Ok((puppet::named(&kept.agent_name, Some((&kept.template, parameters.index))), tool))
+/// The calling agent's puppet `one` and the tool template `tool`, as the
+/// civilization is asked about them.
+async fn tooling(state: &Shared, owner: &Owner, one: One, tool: &str) -> Result<(diverge_sdk::civilization::reference::Agent, String), String> {
+    let tool = id("`tool`", tool)?;
+    let kept = kept(state, owner, &one).await?;
+    Ok((puppet::named(&kept.agent_name, Some((&kept.template, one.index))), tool))
 }
 
 /// `add_tool`: the calling agent's puppet is given the tool of a tool
-/// template, by its id. Its record lists the tool from then on, and
+/// template, by its id. It has the tool from then on, and
 /// where the puppet is running it is served the tool at once. One it
 /// has already is left as it is. The answer is `added`, true.
-pub async fn add_tool(state: &Shared, owner: Owner, parameters: Tooling) -> Result<Value, String> {
-    let (agent, tool) = tooling(state, &owner, &parameters).await?;
-    puppet::give(state, agent, &tool).await.map_err(|refused| format!("the puppet was not given the tool {tool}: {refused}"))?;
+pub async fn add_tool(state: &Shared, owner: Owner, parameters: Give) -> Result<Value, String> {
+    let (agent, tool) = tooling(state, &owner, One { template: parameters.template, index: parameters.index }, &parameters.tool).await?;
+    puppet::give(state, &owner, &parameters.justification, agent, &tool).await.map_err(|refused| format!("the puppet was not given the tool {tool}: {refused}"))?;
     Ok(json!({ "added": true }))
 }
 
 /// `remove_tool`: the tool of a tool template is taken from the
-/// calling agent's puppet, by its id. Its record lists the tool no
-/// more, and where the puppet is running it is served it no more. The
-/// answer is `removed`, true.
+/// calling agent's puppet, by its id. It has the tool no more, in a
+/// run or out of one, and has it again with its data where it is given it
+/// again. The answer is `removed`, true.
 pub async fn remove_tool(state: &Shared, owner: Owner, parameters: Tooling) -> Result<Value, String> {
-    let (agent, tool) = tooling(state, &owner, &parameters).await?;
-    puppet::take(state, agent, &tool).await.map_err(|refused| format!("the tool {tool} was not taken from the puppet: {refused}"))?;
+    let (agent, tool) = tooling(state, &owner, One { template: parameters.template, index: parameters.index }, &parameters.tool).await?;
+    puppet::take(state, &owner, agent, &tool).await.map_err(|refused| format!("the tool {tool} was not taken from the puppet: {refused}"))?;
     Ok(json!({ "removed": true }))
 }
 
@@ -322,11 +396,12 @@ pub async fn remove_tool(state: &Shared, owner: Owner, parameters: Tooling) -> R
 /// 2. Otherwise it is deleted, an eager one as a lazy one. One the
 ///    civilization no longer has is deleted already.
 /// 3. The answer is `deleted`, true.
-pub async fn delete(state: &Shared, owner: Owner, parameters: One) -> Result<Value, String> {
-    let kept = kept(state, &owner, &parameters).await?;
-    match puppet::delete(state, puppet::named(&kept.agent_name, Some((&kept.template, parameters.index)))).await? {
+pub async fn delete(state: &Shared, owner: Owner, parameters: Delete) -> Result<Value, String> {
+    let kept = kept(state, &owner, &One { template: parameters.template, index: parameters.index }).await?;
+    let agent = puppet::named(&kept.agent_name, Some((&kept.template, parameters.index)));
+    match puppet::delete(state, &owner, agent, Why::Asked(&parameters.justification)).await.map_err(|why| format!("the puppet was not deleted: {why}"))? {
         // Rule 1.
-        puppet::Deleted::Active => Err(format!("the puppet {} of the template {} is in a run, and a puppet is deleted only while it is in none: nothing was done. It can be deleted once its run has ended", parameters.index, kept.template)),
+        puppet::Deleted::Active => Err(format!("the puppet {} of the template {} is in a run, or a tool of its own is in a call, and a puppet is deleted only while neither is: nothing was done. `end_run` ends its run", parameters.index, kept.template)),
         // Rules 2 and 3.
         puppet::Deleted::Gone => {
             state.store.forget(&state.client, &kept.agent_name).await?;
@@ -341,24 +416,29 @@ mod tests {
 
     #[test]
     fn the_parameters_are_read() {
-        let create: Create = serde_json::from_value(json!({ "mode": "lazy" })).expect("a mode");
+        let create: Create = serde_json::from_value(json!({ "mode": "lazy", "justification": "to try a tool" })).expect("a mode");
         assert_eq!((create.mode, create.tools.len(), create.extra_memory, create.extra_disk), (Mode::Lazy, 0, None, None));
-        assert!(serde_json::from_value::<Create>(json!({ "mode": "eager", "tools": ["ab".repeat(32)], "extra_memory": 1024, "extra_disk": 0 })).is_ok());
-        // A puppet is given tools by their templates' ids, and takes no dependencies.
-        assert!(serde_json::from_value::<Create>(json!({ "mode": "lazy", "dependencies": [] })).is_err());
+        assert!(serde_json::from_value::<Create>(json!({ "mode": "eager", "tools": ["ab".repeat(32)], "extra_memory": 1024, "extra_disk": 0, "justification": "why" })).is_ok());
+        // What asks to be authorized says why.
+        let name = |more: Value| { let mut named = json!({ "template": "ab", "index": 0 }); named.as_object_mut().expect("an object").extend(more.as_object().expect("an object").clone()); named };
+        assert!(serde_json::from_value::<Create>(json!({ "mode": "lazy" })).is_err());
+        assert!(serde_json::from_value::<Give>(name(json!({ "tool": "cd" }))).is_err());
+        assert!(serde_json::from_value::<Give>(name(json!({ "tool": "cd", "justification": "why" }))).is_ok());
+        assert!(serde_json::from_value::<Delete>(name(json!({}))).is_err());
+        assert!(serde_json::from_value::<Delete>(name(json!({ "justification": "why" }))).is_ok());
         // The mode is stated, and is one of the two.
-        assert!(serde_json::from_value::<Create>(json!({})).is_err());
-        assert!(serde_json::from_value::<Create>(json!({ "mode": "keen" })).is_err());
+        assert!(serde_json::from_value::<Create>(json!({ "justification": "why" })).is_err());
+        assert!(serde_json::from_value::<Create>(json!({ "mode": "keen", "justification": "why" })).is_err());
         // A puppet takes no name, no volume, and nothing else.
-        assert!(serde_json::from_value::<Create>(json!({ "mode": "lazy", "name": "main" })).is_err());
-        assert!(serde_json::from_value::<Create>(json!({ "mode": "lazy", "volume_mounts": [] })).is_err());
+        assert!(serde_json::from_value::<Create>(json!({ "mode": "lazy", "justification": "why", "name": "main" })).is_err());
+        assert!(serde_json::from_value::<Create>(json!({ "mode": "lazy", "justification": "why", "volume_mounts": [] })).is_err());
         assert!(serde_json::from_value::<List>(json!({})).is_ok());
         assert!(serde_json::from_value::<List>(json!({ "template": "ab", "after": 3 })).is_ok());
         // A puppet is named by both, and by nothing else.
         assert!(serde_json::from_value::<One>(json!({ "template": "ab", "index": 0 })).is_ok());
         assert!(serde_json::from_value::<One>(json!({ "index": 0 })).is_err());
         assert!(serde_json::from_value::<One>(json!({ "template": "ab" })).is_err());
-        // A tool is given and taken by the puppet and the tool template.
+        // A tool is taken by the puppet and the tool template.
         assert!(serde_json::from_value::<Tooling>(json!({ "template": "ab", "index": 0, "tool": "cd".repeat(32) })).is_ok());
         assert!(serde_json::from_value::<Tooling>(json!({ "template": "ab", "index": 0 })).is_err());
     }
@@ -382,10 +462,10 @@ mod tests {
 
     #[test]
     fn a_puppet_is_listed_with_the_tools_the_civilization_says_it_has() {
-        let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, arguments: json!({ "puppeteer": { "image": { "digest": "sha256:aa" } } }), created: 7 };
+        let kept = Puppet { agent_name: "puppet-eager-0".to_string(), mode: Mode::Eager, template: "t".to_string(), index: Some(2), extra_memory: 1024, extra_disk: 0, created: 7 };
         // Where the civilization did not say, a puppet is listed without what only it knows.
         assert_eq!(stated(&kept, None, None, 0), json!({ "template": "t", "index": 2, "mode": "eager", "memory": puppet::MEMORY + 1024, "disk": puppet::DISK, "created": 7, "queued": 0 }));
-        let told = stated(&kept, Some(puppet::Found { index: 2, running: true, in_run: true, tools: vec!["ab".repeat(32)] }), Some("chat"), 3);
+        let told = stated(&kept, Some(puppet::Found { running: true, in_run: true, tools: vec!["ab".repeat(32)] }), Some("chat"), 3);
         assert_eq!(told["queued"], 3);
         assert_eq!((told["running"].clone(), told["in_run"].clone(), told["run"].clone(), told["tools"].clone()), (json!(true), json!(true), json!("chat"), json!(["ab".repeat(32)])));
     }

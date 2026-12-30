@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
+use diverge_sdk::civilization::reference::Tool;
 use diverge_sdk::container_proxy::inside::Client;
+use tokio::sync::SetOnce;
 
 use crate::civilization::Civilization;
 use crate::protocol::Mode;
@@ -13,6 +15,8 @@ use crate::runs::Runs;
 pub struct State {
     /// Eager or lazy.
     pub mode: Mode,
+    /// The Puppeteer tool the puppet belongs to, once it is registered.
+    pub puppeteer: SetOnce<Tool>,
     /// The proxy, as one client: the tools the puppet is served, the
     /// civilization, and a run of the puppet's own.
     pub client: Client,
@@ -25,7 +29,7 @@ pub struct State {
 impl State {
     /// The state a puppet of `mode` starts with.
     pub fn new(mode: Mode) -> Self {
-        State { mode, client: Client::default(), civilization: Civilization::default(), runs: Runs::default() }
+        State { mode, puppeteer: SetOnce::new(), client: Client::default(), civilization: Civilization::default(), runs: Runs::default() }
     }
 }
 

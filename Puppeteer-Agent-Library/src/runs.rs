@@ -10,8 +10,9 @@
 //!
 //! 1. **One run at a time.** A run while another is open is refused.
 //! 2. **A run is open until it is ended**: by the tool, with an `end`
-//!    command, or by the proxy letting go of its stream. Nothing else
-//!    ends it.
+//!    command, by the proxy letting go of its stream, or because the
+//!    puppet is refused its stream to the tool, and then nobody could
+//!    ever end it. Nothing else ends it.
 //! 3. **A message joins the open run**, and none joins when no run is
 //!    open: the proxy keeps it, and starts the next run on it. A
 //!    structured decision joins the open run only where a decision
@@ -195,6 +196,23 @@ impl Runs {
         true
     }
 
+    /// The puppet may not reach the tool, so the open run, if there is
+    /// one, would stay open for good: it is ended, and `why` is its last
+    /// word, as a fatal notification. Rule 2.
+    pub async fn refused(&self, why: &str) {
+        let run = {
+            let mut inner = self.inner.lock().await;
+            let run = inner.run.take();
+            self.open.send_replace(false);
+            run
+        };
+        // Outside the lock: the proxy takes chunks at its own pace. The
+        // run's way out goes with it, which ends its stream.
+        if let (Some(run), Ok(last)) = (run, fatal(json!({ "kind": "unauthorized", "error": why }))) {
+            let _ = run.out.send(last).await;
+        }
+    }
+
     /// A stream to the tool begins: the way to say things on it, and
     /// what is said on it, the hello first. Rule 4.
     pub async fn attach(&self, mode: Mode) -> (mpsc::UnboundedSender<Up>, mpsc::UnboundedReceiver<Up>) {
@@ -304,6 +322,23 @@ mod tests {
             assert_eq!(said.recv().await, Some(Up::Ended { run: id.clone(), cause: Cause::End }));
             assert!(!runs.end(&id, Cause::Dropped).await);
             assert!(!*runs.watch().borrow());
+        });
+    }
+
+    #[test]
+    fn a_run_ends_with_the_refusal_where_the_puppet_may_not_reach_the_tool() {
+        tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
+            let runs = Runs::default();
+            // In no run there is none to end.
+            runs.refused("no").await;
+            let (id, mut chunks) = runs.begin(Request::Chat { messages: vec![message("a")] }).await.expect("a run");
+            runs.refused("ask first").await;
+            let last = serde_json::to_value(chunks.recv().await.expect("a chunk")).expect("JSON");
+            assert_eq!((&last["type"], &last["is_fatal"], &last["message"]["error"]), (&json!("notification"), &json!(true), &json!("ask first")));
+            assert!(chunks.recv().await.is_none());
+            assert!(!*runs.watch().borrow() && !runs.end(&id, Cause::End).await);
+            // The next run begins as any does.
+            assert!(runs.begin(Request::Autonomous).await.is_ok());
         });
     }
 

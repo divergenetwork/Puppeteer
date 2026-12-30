@@ -41,7 +41,6 @@ use diverge_sdk::shared::containers::info::Document;
 
 pub use crate::arguments::Arguments;
 pub use crate::protocol::Mode;
-pub use crate::register::id_of;
 use crate::state::State;
 
 /// The program of the puppet of `mode`, whose image is named `name`:
@@ -76,6 +75,10 @@ async fn serve(mode: Mode) {
         .route("/register", axum::routing::post(register::register))
         .route("/run", axum::routing::post(run::run))
         .route("/enqueue", axum::routing::post(run::enqueue))
+        // No limit here: the civilization's own, 64 MiB for each message, is
+        // the only one, and the proxy joins those that wait into one
+        // request.
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .with_state(Arc::new(State::new(mode)));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
     axum::serve(listener, app).await.expect("the server stopped unexpectedly");

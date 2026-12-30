@@ -10,8 +10,8 @@
 //!
 //! 1. **Only a puppet this tool made opens one.** The civilization states
 //!    who is calling, in a header no caller writes: an agent, by its
-//!    template and its number. One this tool keeps no puppet by is
-//!    refused.
+//!    template and its number. One that is no puppet of this tool's is
+//!    refused: see [`Store::knows`](crate::store::Store::knows).
 //! 2. **A puppet has one stream.** One that opens another has lost
 //!    the first: the new one takes its place.
 //! 3. **The puppet says which run it is in, and what it was handed
@@ -37,7 +37,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -47,7 +47,7 @@ use diverge_sdk::container_proxy::inside::agent::run::request::Request;
 use diverge_sdk::shared::containers::structured_decisions::Decision;
 use puppeteer_agent_library::protocol::{Down, Outcome, PATH, Up};
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 
 use crate::caller;
 use crate::queue::{self, Item};
@@ -148,26 +148,20 @@ impl Link {
         (Arc::new(Link { down, next: AtomicU64::new(0), inner: Mutex::default(), closing: Notify::new() }), sent)
     }
 
-    /// What the lock protects. A lock a panic left is taken all the
-    /// same: nothing here is left half done.
-    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The run the puppet is in, by its id: rule 3.
-    pub fn run(&self) -> Option<String> {
-        self.inner().run.as_ref().map(|running| running.id.clone())
+    pub async fn run(&self) -> Option<String> {
+        self.inner.lock().await.run.as_ref().map(|running| running.id.clone())
     }
 
     /// The run the puppet is in, with what it was handed for it: rule
     /// 3.
-    pub fn running(&self) -> Option<Running> {
-        self.inner().run.clone()
+    pub async fn running(&self) -> Option<Running> {
+        self.inner.lock().await.run.clone()
     }
 
     /// The decision `key` of the run `id` has been answered.
-    pub fn answered(&self, id: &str, key: &str) {
-        if let Some(running) = self.inner().run.as_mut().filter(|running| running.id == id) {
+    pub async fn answered(&self, id: &str, key: &str) {
+        if let Some(running) = self.inner.lock().await.run.as_mut().filter(|running| running.id == id) {
             running.answered.push(key.to_string());
         }
     }
@@ -176,11 +170,11 @@ impl Link {
     /// whoever waits for it. Text that is not the protocol's is not
     /// heard. The answer is what the queues are to know of it, in
     /// order: rule 6.
-    pub(crate) fn heard(&self, text: &str) -> Vec<Heard> {
+    pub(crate) async fn heard(&self, text: &str) -> Vec<Heard> {
         let Ok(said) = serde_json::from_str::<Up>(text) else {
             return Vec::new();
         };
-        let mut inner = self.inner();
+        let mut inner = self.inner.lock().await;
         match said {
             // A hello of the run already known leaves what is known of
             // it, and states everything the run was handed.
@@ -237,8 +231,8 @@ impl Link {
     }
 
     /// The stream has ended: nothing waits on it any more. Rule 4.
-    fn end(&self) {
-        let mut inner = self.inner();
+    async fn end(&self) {
+        let mut inner = self.inner.lock().await;
         inner.ended = true;
         inner.run = None;
         inner.waiting.clear();
@@ -246,8 +240,8 @@ impl Link {
 
     /// End the stream: rule 5. Nothing is asked on it from now, and
     /// whoever serves it closes it.
-    pub fn close(&self) {
-        self.end();
+    pub async fn close(&self) {
+        self.end().await;
         self.closing.notify_one();
     }
 
@@ -262,14 +256,14 @@ impl Link {
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         let (answer, answered) = oneshot::channel();
         {
-            let mut inner = self.inner();
+            let mut inner = self.inner.lock().await;
             if inner.ended {
                 return Err(ENDED.to_string());
             }
             inner.waiting.insert(id.clone(), answer);
         }
         if self.down.send(made(id.clone())).is_err() {
-            self.inner().waiting.remove(&id);
+            self.inner.lock().await.waiting.remove(&id);
             return Err(ENDED.to_string());
         }
         match answered.await {
@@ -288,28 +282,24 @@ pub(crate) const ENDED: &str = "the stream to the puppet ended before it answere
 pub struct Links(Mutex<HashMap<Key, Arc<Link>>>);
 
 impl Links {
-    /// The streams. A lock a panic left is taken all the same.
-    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Arc<Link>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The stream of the puppet `key`, where it has one open.
-    pub fn of(&self, key: &Key) -> Option<Arc<Link>> {
-        self.held().get(key).cloned()
+    pub async fn of(&self, key: &Key) -> Option<Arc<Link>> {
+        self.0.lock().await.get(key).cloned()
     }
 
     /// The puppet `key` opened `link`: rule 2.
-    fn attach(&self, key: Key, link: Arc<Link>) {
-        if let Some(lost) = self.held().insert(key, link) {
-            lost.end();
+    async fn attach(&self, key: Key, link: Arc<Link>) {
+        let lost = self.0.lock().await.insert(key, link);
+        if let Some(lost) = lost {
+            lost.end().await;
         }
     }
 
     /// The stream `link` of the puppet `key` has ended. One that has
     /// been replaced already leaves the newer where it is.
-    fn detach(&self, key: &Key, link: &Arc<Link>) {
-        link.end();
-        let mut held = self.held();
+    async fn detach(&self, key: &Key, link: &Arc<Link>) {
+        link.end().await;
+        let mut held = self.0.lock().await;
         if held.get(key).is_some_and(|current| Arc::ptr_eq(current, link)) {
             held.remove(key);
         }
@@ -325,16 +315,18 @@ pub fn routes(state: Shared) -> axum::Router {
 /// that is no puppet of this tool's; otherwise the upgrade, and the
 /// stream for as long as both ends keep it.
 async fn open(State(state): State<Shared>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let key = match caller::puppet(&headers) {
-        Ok(key) => key,
+    let (template, index, name) = match caller::puppet(&headers) {
+        Ok(caller) => caller,
         Err(why) => return (StatusCode::FORBIDDEN, why).into_response(),
     };
-    match state.store.made(&state.client, &key.0, key.1).await {
+    match state.store.knows(&state.client, &template, index, name.as_deref()).await {
         Ok(true) => {}
         Ok(false) => return (StatusCode::FORBIDDEN, "this tool made no such puppet").into_response(),
         Err(why) => return (StatusCode::INTERNAL_SERVER_ERROR, why).into_response(),
     }
-    upgrade.on_upgrade(move |socket| serve(state, key, socket))
+    // No limit on a message: the civilization's own, 64 MiB for each message
+    // a puppet is handed, is the only one, and a hello states a whole run.
+    upgrade.max_message_size(usize::MAX).max_frame_size(usize::MAX).on_upgrade(move |socket| serve(state, (template, index), socket))
 }
 
 /// Keep what was heard of the puppet `key`: rule 6. Something new in
@@ -363,7 +355,7 @@ async fn keep(state: &Shared, key: &Key, heard: Vec<Heard>) -> Result<(), String
 /// handed cannot be kept, rule 6.
 async fn serve(state: Shared, key: Key, mut socket: WebSocket) {
     let (link, mut sent) = Link::new();
-    state.links.attach(key.clone(), link.clone());
+    state.links.attach(key.clone(), link.clone()).await;
     loop {
         tokio::select! {
             Some(command) = sent.recv() => {
@@ -375,7 +367,7 @@ async fn serve(state: Shared, key: Key, mut socket: WebSocket) {
             heard = socket.recv() => match heard {
                 Some(Ok(Message::Text(text))) => {
                     // Rule 6.
-                    if keep(&state, &key, link.heard(text.as_str())).await.is_err() {
+                    if keep(&state, &key, link.heard(text.as_str()).await).await.is_err() {
                         break;
                     }
                 }
@@ -390,7 +382,7 @@ async fn serve(state: Shared, key: Key, mut socket: WebSocket) {
             }
         }
     }
-    state.links.detach(&key, &link);
+    state.links.detach(&key, &link).await;
 }
 
 #[cfg(test)]
@@ -404,63 +396,67 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
             let (link, mut sent) = Link::new();
             // The hello states the open run; an end of another run changes nothing.
-            link.heard(&json!({ "type": "hello", "mode": "lazy", "run": { "id": "r", "request": { "type": "autonomous" }, "enqueued": [] } }).to_string());
-            assert_eq!(link.run().as_deref(), Some("r"));
-            link.heard(&json!({ "type": "ended", "run": "other", "cause": "end" }).to_string());
-            assert_eq!(link.run().as_deref(), Some("r"));
+            link.heard(&json!({ "type": "hello", "mode": "lazy", "run": { "id": "r", "request": { "type": "autonomous" }, "enqueued": [] } }).to_string()).await;
+            assert_eq!(link.run().await.as_deref(), Some("r"));
+            link.heard(&json!({ "type": "ended", "run": "other", "cause": "end" }).to_string()).await;
+            assert_eq!(link.run().await.as_deref(), Some("r"));
             // Two commands in flight, answered out of order, each with its own.
             let (first, second) = (link.command(|id| Down::Autonomous { id }), link.command(|id| Down::End { id, run: "r".to_string() }));
             let answering = async {
                 let (Some(Down::Autonomous { id: one }), Some(Down::End { id: other, .. })) = (sent.recv().await, sent.recv().await) else { panic!("two commands") };
-                link.heard(&json!({ "type": "answer", "id": other, "error": "no" }).to_string());
-                link.heard(&json!({ "type": "answer", "id": one, "ok": 7 }).to_string());
+                link.heard(&json!({ "type": "answer", "id": other, "error": "no" }).to_string()).await;
+                link.heard(&json!({ "type": "answer", "id": one, "ok": 7 }).to_string()).await;
             };
             let (first, second, ()) = tokio::join!(first, second, answering);
             assert_eq!((first, second), (Ok(json!(7)), Err("no".to_string())));
             // The run ends; then the stream does, and nothing is answered any more.
-            link.heard(&json!({ "type": "ended", "run": "r", "cause": "end" }).to_string());
-            assert_eq!(link.run(), None);
-            link.end();
+            link.heard(&json!({ "type": "ended", "run": "r", "cause": "end" }).to_string()).await;
+            assert_eq!(link.run().await, None);
+            link.end().await;
             assert_eq!(link.command(|id| Down::Autonomous { id }).await, Err(ENDED.to_string()));
         });
     }
 
     #[test]
     fn what_a_puppet_is_handed_has_its_place_in_its_run() {
-        let (link, _sent) = Link::new();
-        let message = |key: &str| json!({ "key": key, "content": [{ "type": "text", "text": key }] });
-        let item = |key: &str| serde_json::from_value::<Item>(json!({ "type": "chat", "key": key, "content": [{ "type": "text", "text": key }] })).expect("a message");
-        // A run begins on two messages: the puppet is in it and no other, and each has its place.
-        let heard = link.heard(&json!({ "type": "run", "id": "r", "request": { "type": "chat", "messages": [message("a"), message("b")] } }).to_string());
-        assert_eq!(heard, vec![Heard::Only { open: Some("r".to_string()) }, Heard::Handed { run: "r".to_string(), items: vec![(0, item("a")), (1, item("b"))] }]);
-        // What joins it is placed after them; what joins another run joins none.
-        assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "r", "messages": [message("c")] }).to_string()), vec![Heard::Handed { run: "r".to_string(), items: vec![(2, item("c"))] }]);
-        assert!(link.heard(&json!({ "type": "enqueued", "run": "other", "messages": [message("x")] }).to_string()).is_empty());
-        // A hello states the whole run again, at the same places, and the next to join is placed after it.
-        let heard = link.heard(&json!({ "type": "hello", "mode": "lazy", "run": { "id": "r", "request": { "type": "chat", "messages": [message("a"), message("b")] }, "enqueued": [message("c")] } }).to_string());
-        assert_eq!(heard, vec![Heard::Only { open: Some("r".to_string()) }, Heard::Handed { run: "r".to_string(), items: vec![(0, item("a")), (1, item("b")), (2, item("c"))] }]);
-        assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "r", "messages": [message("d")] }).to_string()), vec![Heard::Handed { run: "r".to_string(), items: vec![(3, item("d"))] }]);
-        // The run ends: the puppet is in none. An answer is nothing to keep.
-        assert_eq!(link.heard(&json!({ "type": "ended", "run": "r", "cause": "end" }).to_string()), vec![Heard::Only { open: None }]);
-        assert!(link.heard(&json!({ "type": "answer", "id": "0", "ok": null }).to_string()).is_empty());
-        // A run of the puppet's own is handed nothing, and what joins it is placed from 0.
-        let heard = link.heard(&json!({ "type": "run", "id": "o", "request": { "type": "autonomous" } }).to_string());
-        assert_eq!(heard, vec![Heard::Only { open: Some("o".to_string()) }, Heard::Handed { run: "o".to_string(), items: Vec::new() }]);
-        assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "o", "messages": [message("e")] }).to_string()), vec![Heard::Handed { run: "o".to_string(), items: vec![(0, item("e"))] }]);
+        tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
+            let (link, _sent) = Link::new();
+            let message = |key: &str| json!({ "key": key, "content": [{ "type": "text", "text": key }] });
+            let item = |key: &str| serde_json::from_value::<Item>(json!({ "type": "chat", "key": key, "content": [{ "type": "text", "text": key }] })).expect("a message");
+            // A run begins on two messages: the puppet is in it and no other, and each has its place.
+            let heard = link.heard(&json!({ "type": "run", "id": "r", "request": { "type": "chat", "messages": [message("a"), message("b")] } }).to_string()).await;
+            assert_eq!(heard, vec![Heard::Only { open: Some("r".to_string()) }, Heard::Handed { run: "r".to_string(), items: vec![(0, item("a")), (1, item("b"))] }]);
+            // What joins it is placed after them; what joins another run joins none.
+            assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "r", "messages": [message("c")] }).to_string()).await, vec![Heard::Handed { run: "r".to_string(), items: vec![(2, item("c"))] }]);
+            assert!(link.heard(&json!({ "type": "enqueued", "run": "other", "messages": [message("x")] }).to_string()).await.is_empty());
+            // A hello states the whole run again, at the same places, and the next to join is placed after it.
+            let heard = link.heard(&json!({ "type": "hello", "mode": "lazy", "run": { "id": "r", "request": { "type": "chat", "messages": [message("a"), message("b")] }, "enqueued": [message("c")] } }).to_string()).await;
+            assert_eq!(heard, vec![Heard::Only { open: Some("r".to_string()) }, Heard::Handed { run: "r".to_string(), items: vec![(0, item("a")), (1, item("b")), (2, item("c"))] }]);
+            assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "r", "messages": [message("d")] }).to_string()).await, vec![Heard::Handed { run: "r".to_string(), items: vec![(3, item("d"))] }]);
+            // The run ends: the puppet is in none. An answer is nothing to keep.
+            assert_eq!(link.heard(&json!({ "type": "ended", "run": "r", "cause": "end" }).to_string()).await, vec![Heard::Only { open: None }]);
+            assert!(link.heard(&json!({ "type": "answer", "id": "0", "ok": null }).to_string()).await.is_empty());
+            // A run of the puppet's own is handed nothing, and what joins it is placed from 0.
+            let heard = link.heard(&json!({ "type": "run", "id": "o", "request": { "type": "autonomous" } }).to_string()).await;
+            assert_eq!(heard, vec![Heard::Only { open: Some("o".to_string()) }, Heard::Handed { run: "o".to_string(), items: Vec::new() }]);
+            assert_eq!(link.heard(&json!({ "type": "enqueued", "run": "o", "messages": [message("e")] }).to_string()).await, vec![Heard::Handed { run: "o".to_string(), items: vec![(0, item("e"))] }]);
+        });
     }
 
     #[test]
     fn a_puppet_has_one_stream_and_the_newer_stays() {
-        let links = Links::default();
-        let key: Key = ("t".to_string(), 0);
-        let ((old, _old), (new, _new)) = (Link::new(), Link::new());
-        links.attach(key.clone(), old.clone());
-        links.attach(key.clone(), new.clone());
-        assert!(old.inner().ended);
-        // The lost one ending does not take the newer with it.
-        links.detach(&key, &old);
-        assert!(links.of(&key).is_some_and(|held| Arc::ptr_eq(&held, &new)));
-        links.detach(&key, &new);
-        assert!(links.of(&key).is_none());
+        tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
+            let links = Links::default();
+            let key: Key = ("t".to_string(), 0);
+            let ((old, _old), (new, _new)) = (Link::new(), Link::new());
+            links.attach(key.clone(), old.clone()).await;
+            links.attach(key.clone(), new.clone()).await;
+            assert!(old.inner.lock().await.ended);
+            // The lost one ending does not take the newer with it.
+            links.detach(&key, &old).await;
+            assert!(links.of(&key).await.is_some_and(|held| Arc::ptr_eq(&held, &new)));
+            links.detach(&key, &new).await;
+            assert!(links.of(&key).await.is_none());
+        });
     }
 }

@@ -1,7 +1,7 @@
 [package]
 name = "puppeteer-agent-library"
 publish = false
-version = "1.0.4"
+version = "1.0.5"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -26,9 +26,6 @@ rmcp = { version = "3.16.0", default-features = false, features = ["client"] }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# The Puppeteer tool is named by the hash of its template, as the
-# civilization names it.
-sha2 = { version = "=0.11.1" }
 # The stream to the tool is a WebSocket, spoken over the body of a
 # request to the tool's API. The version the SDK itself depends on.
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }

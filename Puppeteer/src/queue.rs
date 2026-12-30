@@ -19,8 +19,8 @@
 //! 5. **An item that is not read stays**, whatever becomes of its run,
 //!    until it is read or its puppet is deleted.
 //! 6. **Each agent has one word of what it was told**: the last item a
-//!    notice counted, when the last notice went, and until when it is
-//!    muted. See [`notices`](crate::notices).
+//!    notice counted, when the last notice went, until when it is muted,
+//!    and why its notices are refused, where they are. See [`notices`](crate::notices).
 
 use std::collections::HashMap;
 
@@ -50,14 +50,16 @@ pub const REQUESTS: &str = "create table if not exists requests (
     )";
 
 /// What each agent was told: rule 6. `told` is the `id` of the last
-/// item a notice counted, `notified` when the last notice went, and
-/// `muted_until` when its mute ends.
+/// item a notice counted, `notified` when the last notice went,
+/// `muted_until` when its mute ends, and `refused` why the last notice was
+/// not taken, null once one is.
 pub const OWNERS: &str = "create table if not exists owners (
         owner_template text not null,
         owner_index bigint not null,
         told bigint not null default 0,
         notified timestamptz,
         muted_until timestamptz,
+        refused text,
         primary key (owner_template, owner_index)
     )";
 
@@ -273,6 +275,18 @@ pub async fn untell(pool: &PgPool, owner: &Owner, notice: &Notice) -> Result<(),
     Ok(())
 }
 
+/// Keep why `owner` was sent no notice, or that one got through.
+pub async fn refused(pool: &PgPool, owner: &Owner, why: Option<&str>) -> Result<(), String> {
+    sqlx::query("update owners set refused = $3 where owner_template = $1 and owner_index = $2").bind(&owner.template).bind(signed(owner.index)).bind(why).execute(pool).await.map_err(failed)?;
+    Ok(())
+}
+
+/// Why `owner` is sent no notice, where the last was refused.
+pub async fn refusal(pool: &PgPool, owner: &Owner) -> Result<Option<String>, String> {
+    let kept: Option<Option<String>> = sqlx::query_scalar("select refused from owners where owner_template = $1 and owner_index = $2").bind(&owner.template).bind(signed(owner.index)).fetch_optional(pool).await.map_err(failed)?;
+    Ok(kept.flatten())
+}
+
 /// Mute `owner` for `seconds` from now, whatever it was muted until
 /// before: when the mute ends, in seconds since 1970.
 pub async fn mute(pool: &PgPool, owner: &Owner, seconds: u64) -> Result<i64, String> {
@@ -341,7 +355,7 @@ mod tests {
             }
             let owner = Owner { template: "o".to_string(), index: 4 };
             for (name, template, index) in [("one", "t", 0_i64), ("two", "t", 1), ("three", "u", 0)] {
-                sqlx::query("insert into puppets (agent_name, owner_template, owner_index, mode, template, index, extra_memory, extra_disk, arguments) values ($1, 'o', 4, 'lazy', $2, $3, 0, 0, '{}')").bind(name).bind(template).bind(index).execute(&pool).await.expect("a puppet");
+                sqlx::query("insert into puppets (agent_name, owner_template, owner_index, mode, template, index, extra_memory, extra_disk, made) values ($1, 'o', 4, 'lazy', $2, $3, 0, 0, true)").bind(name).bind(template).bind(index).execute(&pool).await.expect("a puppet");
             }
             let (first, second): (Key, Key) = (("t".to_string(), 0), ("t".to_string(), 1));
             // Nothing kept: nobody is due anything.
@@ -373,6 +387,12 @@ mod tests {
             assert!(due(&pool, 0.0).await.expect("due").is_empty());
             untell(&pool, &owner, &next).await.expect("untold");
             assert_eq!(due(&pool, 0.0).await.expect("due").len(), 1);
+            // Why a notice was refused is kept until one gets through.
+            assert_eq!(refusal(&pool, &owner).await, Ok(None));
+            refused(&pool, &owner, Some("ask first")).await.expect("kept");
+            assert_eq!(refusal(&pool, &owner).await, Ok(Some("ask first".to_string())));
+            refused(&pool, &owner, None).await.expect("kept");
+            assert_eq!(refusal(&pool, &owner).await, Ok(None));
             // Muted: due only when the mute ends, however long ago the last notice went. Muted again, the mute is the new one.
             let until = mute(&pool, &owner, 3600).await.expect("muted");
             let waits = due(&pool, 0.0).await.expect("due");

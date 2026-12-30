@@ -32,9 +32,9 @@ use crate::state::Shared;
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
-    /// The puppet's template, by its id, as `list_puppets` gives it.
+    /// The puppet's template, by its id.
     pub template: String,
-    /// The puppet's number among the agents of that template.
+    /// The puppet's index.
     pub index: u64,
     /// How many to read at most, the first that came first: at least
     /// 1. Absent, 1.
@@ -45,9 +45,12 @@ pub struct Read {
 /// Have the puppet whose stream is `link` say `taken` back, where it
 /// is still in the run it came in: rule 4. Whether it was said.
 async fn said_back(link: Option<&Link>, taken: &Taken) -> bool {
-    let Some(link) = link.filter(|link| link.run().as_deref() == Some(taken.run.as_str())) else {
+    let Some(link) = link else {
         return false;
     };
+    if link.run().await.as_deref() != Some(taken.run.as_str()) {
+        return false;
+    }
     for chunk in taken.item.said_back() {
         let chunk: Box<AgenticLoopChunk> = Box::new(chunk);
         if link.command(|id| Down::Emit { id, run: taken.run.clone(), chunk }).await.is_err() {
@@ -84,7 +87,7 @@ pub async fn read_messages(state: &Shared, owner: Owner, parameters: Read) -> Re
     // Rules 2 and 3.
     let taken = queue::take(pool, &key, count).await?;
     // Rule 4.
-    let link = state.links.of(&key);
+    let link = state.links.of(&key).await;
     let mut messages = Vec::with_capacity(taken.len());
     for taken in &taken {
         messages.push(stated(taken, said_back(link.as_deref(), taken).await)?);
@@ -120,10 +123,10 @@ mod tests {
             let (link, mut commands) = Link::new();
             // A puppet that is not reached, and one in no run, say nothing.
             assert!(!said_back(None, &taken("r")).await);
-            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string());
+            link.heard(&json!({ "type": "hello", "mode": "eager", "run": null }).to_string()).await;
             assert!(!said_back(Some(&link), &taken("r")).await);
             // Nor one in another run than the thing came in.
-            link.heard(&json!({ "type": "run", "id": "r", "request": { "type": "autonomous" } }).to_string());
+            link.heard(&json!({ "type": "run", "id": "r", "request": { "type": "autonomous" } }).to_string()).await;
             assert!(!said_back(Some(&link), &taken("earlier")).await);
             assert!(commands.try_recv().is_err());
             // In its run, each part is said, in order, under the message's key.
@@ -131,7 +134,7 @@ mod tests {
                 for text in ["one", "two"] {
                     let said = serde_json::to_value(commands.recv().await.expect("a command")).expect("JSON");
                     assert_eq!((said["type"].clone(), said["run"].clone(), said["chunk"].clone()), (json!("emit"), json!("r"), json!({ "type": "user_text_content", "key": "k", "text": text })));
-                    link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string());
+                    link.heard(&json!({ "type": "answer", "id": said["id"], "ok": null }).to_string()).await;
                 }
             };
             let read = taken("r");

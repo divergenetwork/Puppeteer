@@ -9,25 +9,36 @@
 //! 1. **The two images are named here, by their digests**: see
 //!    [`EAGER`] and [`LAZY`]. A release of a puppet this tool is to
 //!    make is a new digest here, and a release of this tool.
-//! 2. **A puppet is made with this tool's own template**, as its
-//!    `puppeteer` argument, and with nothing else: it declares this
-//!    very tool, and connects to it. Every other tool it has is one
-//!    this tool puts on its record, and takes off it: see [`give`] and
+//! 2. **A puppet's template names this very tool, three times**: as its
+//!    `puppeteer` argument, which is what the puppet connects to; as the
+//!    one tool it lists, so that the puppet always has it; and as its
+//!    authorizer, which lets a puppet do that and nothing more: see
+//!    [`authorizer`](crate::authorizer). Every other tool a puppet has is
+//!    one this tool attaches to it, and detaches: see [`give`] and
 //!    [`take`].
-//! 3. **A puppet has no volume and no mount.**
-//! 4. **Every puppet this tool makes carries its tag**, and the civilization
-//!    lets this tool act on what carries it and on nothing else: see
-//!    [`register`](crate::register).
+//! 3. **A tool taken from a puppet is kept, with its data**, and the
+//!    puppet has it again as it was where it is given it again. The tools
+//!    that are a puppet's own are deleted with it.
+//! 4. **Every request says why it is made, and for which agent.** The
+//!    authorizer that judges it sees this tool asking, and not the agent
+//!    behind it. A refusal is respected: see [`once_more`] for the one
+//!    thing that is asked again.
 
+use std::collections::HashMap;
+
+use diverge_sdk::civilization::authorizer::{self, Authorizer};
 use diverge_sdk::civilization::create::Inner;
 use diverge_sdk::civilization::endpoints::agents;
 use diverge_sdk::civilization::endpoints::agents::create::client::request::{Image, Reference};
 use diverge_sdk::civilization::endpoints::agents::templates::{AgentType, Template};
-use diverge_sdk::civilization::patch::Operation;
+use diverge_sdk::civilization::key::exact;
 use diverge_sdk::civilization::reference;
-use diverge_sdk::shared::containers::dependencies::Template as Tool;
+use futures_util::StreamExt as _;
 use puppeteer_agent_library::{Arguments, Mode};
 
+use crate::fault::{Fault, once_more, said};
+use crate::link::Key;
+use crate::puppets::Owner;
 use crate::state::Shared;
 
 /// The digest that stands where a puppet's image is not released yet:
@@ -50,8 +61,8 @@ pub const LAZY: &str = "sha256:c4e471ae77bbe5d453c9e64876d3ee3dbbf03f58be8e02c7e
 pub const REGISTRY: &str = "registry.diverge.network";
 
 /// The memory a puppet has with nothing more asked for, in bytes:
-/// what each image's document says. 128 MiB.
-pub const MEMORY: u64 = 134_217_728;
+/// what each image's document says. 96 MiB.
+pub const MEMORY: u64 = 100_663_296;
 
 /// The disk a puppet has with nothing more asked for, in bytes: what
 /// each image's document says. 256 MiB.
@@ -83,18 +94,17 @@ pub fn released(mode: Mode) -> bool {
 
 /// The template of a puppet of `mode`, with `extra_memory` and
 /// `extra_disk` bytes beyond its image's own, made by the tool whose
-/// template is `puppeteer`: rules 2 and 3.
-pub fn template(mode: Mode, extra_memory: u64, extra_disk: u64, puppeteer: Tool) -> Template {
+/// template's id is `own`: rule 2.
+pub fn template(mode: Mode, extra_memory: u64, extra_disk: u64, own: &str) -> Template {
     Template {
         r#type: AgentType::default(),
         image: Image { digest: digest(mode).to_string(), references: vec![Reference { registry: REGISTRY.to_string(), name: repository(mode).to_string() }] },
         extra_memory,
         extra_disk,
         // The puppet's own type, so that what is written is what it reads.
-        arguments: serde_json::to_value(Arguments { puppeteer }).unwrap_or_default(),
-        provider: None,
-        fuse_file_mounts: Vec::new(),
-        fuse_directory_mounts: Vec::new(),
+        arguments: serde_json::to_value(Arguments { puppeteer: own.to_string() }).unwrap_or_default(),
+        authorizer: Authorizer::Template(authorizer::Template { template: own.to_string() }),
+        tools: vec![own.to_string()],
     }
 }
 
@@ -107,173 +117,159 @@ pub fn named(agent_name: &str, placed: Option<(&str, u64)>) -> reference::Agent 
     }
 }
 
-/// Make the template `template`, or find it made already. It answers
-/// the template's id: one made before, by this tool or by any other,
-/// is the same template, since its id is its contents.
-pub async fn make_template(state: &Shared, template: Template) -> Result<String, String> {
-    use agents::templates::create::client::execute::execute;
-    use agents::templates::create::client::request::Frame as Request;
-    use agents::templates::create::server::response::Frame as Answer;
-    let request = &Request { template, relay: None };
-    match state.civilization.open(&state.client, "the puppet's template", |handle| async move { execute(&handle, request).await }).await? {
+/// One request, asked and its answer read: the frame of `$endpoint`, and
+/// what each answer comes to. Its refusals are read here alike for every
+/// request, as refusals to let this tool do `$doing`.
+macro_rules! asked {
+    ($state:ident, $endpoint:path, $doing:expr, $request:expr, { $($answer:pat => $come:expr),+ $(,)? }) => {{
+        use $endpoint as endpoint;
+        use endpoint::server::response::Frame as Answer;
+        use endpoint::client::request::Frame as Request;
+        let request = &{ $request };
+        once_more(|| async move {
+            let answered = $state.civilization.ask(&$state.client, |handle| async move { endpoint::client::execute::execute(&handle, request).await }).await?;
+            match answered {
+                $($answer => $come,)+
+                Answer::Unauthorized => Err(Fault::refused($doing, None)),
+                Answer::UnauthorizedWithMessage(message) => Err(Fault::refused($doing, Some(message))),
+                Answer::UnauthorizedWithError(error) => Err(Fault::undecided($doing, &error)),
+                Answer::Error(error) => Err(Fault::failed($doing, &error)),
+            }
+        })
+        .await
+    }};
+}
+
+/// Make the template `template`, for `owner`, whose reason is `reason`,
+/// or find it made already. It answers the template's id: one made
+/// before is the same template, since its id is its contents.
+pub async fn make_template(state: &Shared, owner: &Owner, reason: &str, template: Template) -> Result<String, Fault> {
+    asked!(state, agents::templates::create, "make a puppet's template", Request { justification: Some(format!("To make the template of a puppet for the agent {owner}. The agent's reason: {reason}")), relay: None, template: template.clone() }, {
         Answer::Created(id) | Answer::Exists(id) => Ok(id),
-        Answer::Forbidden => Err("the civilization does not let this tool make an agent template".to_string()),
-        Answer::Error(error) => Err(format!("the puppet's template could not be made: {}", error.0)),
-    }
+        Answer::AuthorizerNotFound | Answer::ToolTemplateNotFound { .. } => Err(Fault::Settled("the civilization has no record of this Puppeteer's own template, which a puppet's names".to_string())),
+    })
 }
 
 /// A puppet that was not made whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unmade {
-    /// Whether the civilization has an agent of it all the same: one made,
-    /// and then not tagged or not found.
+    /// Whether the civilization may have an agent of it all the same.
     pub left: bool,
     /// Why.
     pub why: String,
 }
 
-/// Make a puppet from the template `template`, with the name
-/// `agent_name`, which no agent on the civilization has; tag it `tag`; and
-/// answer its number among the agents of that template.
+/// Make a puppet for `owner`, whose reason is `reason`, from the template
+/// `template`, with the name `agent_name`, which no agent on the
+/// civilization has; and answer its number among the agents of that
+/// template.
 ///
-/// The civilization answers an agent made with nothing of it, so it is made
-/// with a name and then asked for by that name. It is tagged before it
-/// is asked for: this tool may ask only for what carries its tag.
-pub async fn make(state: &Shared, template: &str, agent_name: &str, tag: &str) -> Result<u64, Unmade> {
-    let unmade = |left: bool| move |why: String| Unmade { left, why };
-    use agents::create::client::execute::execute;
-    use agents::create::client::request::Frame as Request;
-    use agents::create::server::response::Frame as Answer;
-    let request = &Request { inner: Inner { template: template.to_string(), provider: None, volume_mounts: Vec::new(), fuse_file_mounts: Vec::new(), fuse_directory_mounts: Vec::new() }, name: Some(agent_name.to_string()), relay: None };
-    match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(unmade(false))? {
-        Answer::Created => {}
-        Answer::InUse => return Err(unmade(false)(format!("an agent on the civilization is named {agent_name} already"))),
-        Answer::Forbidden => return Err(unmade(false)("the civilization does not let this tool make an agent".to_string())),
-        Answer::Error(error) => return Err(unmade(false)(format!("the puppet could not be made: {}", error.0))),
+/// Where it was asked for and no answer was read, it may be there all the
+/// same: it is looked for by its name, and is made where it is found.
+pub async fn make(state: &Shared, owner: &Owner, reason: &str, template: &str, agent_name: &str) -> Result<u64, Unmade> {
+    let made: Result<u64, Fault> = asked!(state, agents::create, "make a puppet", Request { justification: Some(format!("To make a puppet for the agent {owner}. The agent's reason: {reason}")), relay: None, inner: Inner { template: template.to_string() }, name: Some(agent_name.to_string()) }, {
+        Answer::Created(created) => Ok(created.index),
+        Answer::InUse => Err(Fault::Settled(format!("an agent on the civilization is named {agent_name} already"))),
+    });
+    let why = match made {
+        Ok(index) => return Ok(index),
+        Err(Fault::Lost(why)) => why,
+        Err(fault) => return Err(Unmade { left: false, why: fault.to_string() }),
+    };
+    match find(state, owner, agent_name).await {
+        Ok(Some(index)) => Ok(index),
+        Ok(None) => Err(Unmade { left: false, why }),
+        Err(fault) => Err(Unmade { left: true, why: format!("{why}; and whether it was could not be seen: {fault}") }),
     }
-    use agents::tag::client::execute::execute as tagging;
-    use agents::tag::client::request::Frame as Tag;
-    use agents::tag::server::response::Frame as Tagged;
-    let request = &Tag { agent: named(agent_name, None), tags: vec![tag.to_string()], relay: None };
-    match state.civilization.open(&state.client, "the puppet", |handle| async move { tagging(&handle, request).await }).await.map_err(unmade(true))? {
-        Tagged::Tagged => {}
-        Tagged::NotFound => return Err(unmade(false)("the puppet was made, and is gone".to_string())),
-        Tagged::Forbidden => return Err(unmade(true)("the civilization does not let this tool tag the puppet it made".to_string())),
-        Tagged::Error(error) => return Err(unmade(true)(format!("the puppet could not be tagged: {}", error.0))),
-    }
-    match get(state, named(agent_name, None)).await.map_err(unmade(true))? {
-        Some(found) => Ok(found.index),
-        None => Err(unmade(false)("the puppet was made, and is gone".to_string())),
-    }
+}
+
+/// The number of the puppet named `agent_name`, or `None` where the
+/// civilization has none.
+async fn find(state: &Shared, owner: &Owner, agent_name: &str) -> Result<Option<u64>, Fault> {
+    asked!(state, agents::get, "read a puppet", Request { justification: Some(format!("To see whether a puppet for the agent {owner} was made.")), relay: None, agent: named(agent_name, None) }, {
+        Answer::Found(found) => Ok(Some(found.index)),
+        Answer::NotFound => Ok(None),
+    })
 }
 
 /// What the civilization says of a puppet now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
-    /// Its number among the agents of its template.
-    pub index: u64,
     /// Whether its container is running.
     pub running: bool,
     /// Whether it is in a run.
     pub in_run: bool,
-    /// The tools its record lists, each by its template's id, in
-    /// order.
+    /// The tools attached to it, each by its template's id, in order.
     pub tools: Vec<String>,
 }
 
-/// The puppet `agent`, as the civilization has it now, or `None` where it
-/// has none.
-pub async fn get(state: &Shared, agent: reference::Agent) -> Result<Option<Found>, String> {
-    use agents::get::client::execute::execute;
-    use agents::get::client::request::Frame as Request;
-    use agents::get::server::response::Frame as Answer;
-    let request = &Request { agent, relay: None };
-    match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
-        Answer::Found(found) => Ok(Some(Found { index: found.index, running: found.deployed, in_run: found.active, tools: found.tools.keys().cloned().collect() })),
-        Answer::NotFound => Ok(None),
-        Answer::Forbidden => Err("the civilization does not let this tool read the puppet".to_string()),
-        Answer::Error(error) => Err(format!("the puppet could not be read: {}", error.0)),
+/// The puppets `keys` of `owner`, as the civilization has them now, in
+/// one request: those it has.
+pub async fn found(state: &Shared, owner: &Owner, keys: &[Key]) -> Result<HashMap<Key, Found>, Fault> {
+    use agents::list::client::execute::execute;
+    use agents::list::client::request::{Filter, Frame as Request};
+    use agents::list::server::response::Frame as Answer;
+    const DOING: &str = "list the agent's puppets";
+    // A filter that names no agent is of every agent.
+    if keys.is_empty() {
+        return Ok(HashMap::new());
     }
+    let agents = keys.iter().map(|(template, index)| exact::Agent { template: template.clone(), index: *index }).collect();
+    let request = &Request { justification: Some(format!("To show the agent {owner} the state of its puppets.")), relay: None, filter: Filter { agents, ..Default::default() }, count: None };
+    once_more(|| async move {
+        let (mut answers, _cancel) = state.civilization.open(&state.client, |handle| async move { execute(&handle, request).await }).await?;
+        let mut found = HashMap::new();
+        loop {
+            match answers.next().await {
+                Some(Ok(Answer::Added(agent) | Answer::Changed(agent))) => {
+                    found.insert((agent.template, agent.index), Found { running: agent.deployed, in_run: agent.active, tools: agent.tools.into_keys().collect() });
+                }
+                Some(Ok(Answer::Removed(agent))) => {
+                    found.remove(&(agent.template, agent.index));
+                }
+                // The list is whole. Dropping it ends the watch.
+                Some(Ok(Answer::Listed)) => return Ok(found),
+                Some(Ok(Answer::Unauthorized)) => return Err(Fault::refused(DOING, None)),
+                Some(Ok(Answer::UnauthorizedWithMessage(message))) => return Err(Fault::refused(DOING, Some(message))),
+                Some(Ok(Answer::UnauthorizedWithError(error))) => return Err(Fault::undecided(DOING, &error)),
+                Some(Ok(Answer::Error(error))) => return Err(Fault::Settled(format!("the civilization could not list the agent's puppets: {}", said(&error)))),
+                Some(Err(error)) => return Err(Fault::Settled(format!("the list of the agent's puppets broke off: {error}"))),
+                None => return Err(Fault::Settled("the list of the agent's puppets ended before it was whole".to_string())),
+            }
+        }
+    })
+    .await
 }
 
-/// Whether `id` reads as a tool template's id: 64 lowercase hex
-/// digits. It is what a path in an agent's `tools` is made of, so
-/// nothing else is ever put in one.
+/// Whether `id` reads as a tool template's id: 64 lowercase hex digits.
 pub fn is_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// What giving a puppet a tool, or taking one, came to, where it was
-/// not done.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    /// The puppet has a call or a read into that tool unanswered: the
-    /// civilization takes no tool from an agent in the middle of one.
-    Active,
-    /// The civilization does not let this tool do it: the tool template is
-    /// not one its arguments allow.
-    Forbidden,
-    /// The civilization has no tool template of that id.
-    NoTemplate,
-    /// The civilization has no such puppet.
-    NoPuppet,
-    /// Anything else, in the civilization's words.
-    Failed(String),
+/// That the civilization has no such puppet.
+fn gone() -> Fault {
+    Fault::Settled("the civilization has no such puppet any more".to_string())
 }
 
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Refused::Active => f.write_str("the puppet has a call or a read into that tool unanswered: it is taken once that is answered"),
-            Refused::Forbidden => f.write_str("this Puppeteer tool is not allowed that tool template: its own `tools` argument says which it may give its puppets"),
-            Refused::NoTemplate => f.write_str("the civilization has no tool template of that id: a tool template is made before it is given"),
-            Refused::NoPuppet => f.write_str("the civilization has no such puppet any more"),
-            Refused::Failed(why) => f.write_str(why),
-        }
-    }
+/// Give the puppet `agent` of `owner`, whose reason is `reason`, the tool
+/// of the template `id`. One it has already is left as it is.
+pub async fn give(state: &Shared, owner: &Owner, reason: &str, agent: reference::Agent, id: &str) -> Result<(), Fault> {
+    asked!(state, agents::attach, "give a puppet that tool", Request { justification: Some(format!("To give a tool to a puppet of the agent {owner}. The agent's reason: {reason}")), relay: None, agent: agent.clone(), template: id.to_string() }, {
+        Answer::Attached | Answer::InTemplate => Ok(()),
+        Answer::NotFound => Err(gone()),
+        Answer::TemplateNotFound => Err(Fault::Settled("the civilization has no tool template of that id: a tool template is made before it is given".to_string())),
+    })
 }
 
-/// One change to the tools the puppet `agent`'s record lists, of the
-/// tool template `id`, which reads as one: see [`is_id`]. The civilization
-/// judges it by this tool's leave to give and take tools, and by
-/// nothing else, so a puppet is changed in or out of a run alike.
-async fn listed(state: &Shared, agent: reference::Agent, id: &str, operation: Operation) -> Result<(), Refused> {
-    use agents::edit::client::execute::execute;
-    use agents::edit::client::request::Frame as Request;
-    use agents::edit::server::response::{Frame as Answer, ToolRefusal};
-    let request = &Request { agent, patch: vec![operation], relay: None };
-    match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await.map_err(Refused::Failed)? {
-        Answer::Edited => Ok(()),
-        Answer::PartlyEdited { failed } => Err(match failed.into_iter().find(|failure| failure.template == id).map(|failure| failure.reason) {
-            Some(ToolRefusal::Active) => Refused::Active,
-            Some(ToolRefusal::Forbidden) => Refused::Forbidden,
-            Some(ToolRefusal::NotFound) => Refused::NoTemplate,
-            Some(ToolRefusal::Error(error)) => Refused::Failed(error.0.to_string()),
-            None => Refused::Failed("the civilization did not say what came of it".to_string()),
-        }),
-        Answer::NotFound => Err(Refused::NoPuppet),
-        Answer::Forbidden => Err(Refused::Forbidden),
-        Answer::Active => Err(Refused::Active),
-        Answer::InUse => Err(Refused::Failed("the civilization says a name is taken, and no name was given".to_string())),
-        Answer::Error(error) => Err(Refused::Failed(error.0.to_string())),
-    }
-}
-
-/// The path of the tool template `id` among an agent's `tools`.
-fn path(id: &str) -> String {
-    format!("/tools/{id}")
-}
-
-/// Give the puppet `agent` the tool of the template `id`: its record
-/// lists it from now on. One it lists already is left as it is.
-pub async fn give(state: &Shared, agent: reference::Agent, id: &str) -> Result<(), Refused> {
-    listed(state, agent, id, Operation::Add { path: path(id), value: serde_json::json!({}) }).await
-}
-
-/// Take the tool of the template `id` from the puppet `agent`: its
-/// record lists it no more.
-pub async fn take(state: &Shared, agent: reference::Agent, id: &str) -> Result<(), Refused> {
-    listed(state, agent, id, Operation::Remove { path: path(id) }).await
+/// Take the tool of the template `id` from the puppet `agent` of `owner`:
+/// rule 3.
+pub async fn take(state: &Shared, owner: &Owner, agent: reference::Agent, id: &str) -> Result<(), Fault> {
+    asked!(state, agents::detach, "take that tool from a puppet", Request { justification: Some(format!("To take a tool from a puppet of the agent {owner}, which asked for it.")), relay: None, agent: agent.clone(), templates: vec![id.to_string()] }, {
+        Answer::Detached => Ok(()),
+        Answer::NotFound => Err(gone()),
+        Answer::Active { .. } => Err(Fault::Settled("the puppet has a call or a read into that tool unanswered: it is taken once that is answered".to_string())),
+        Answer::InTemplate { .. } => Err(Fault::Settled("that is this Puppeteer itself, which a puppet always has".to_string())),
+    })
 }
 
 /// What a delete came to.
@@ -287,19 +283,27 @@ pub enum Deleted {
     Active,
 }
 
-/// Delete the puppet `agent`: its container stopped, an eager one's
-/// kept no longer, and what was its alone gone with it.
-pub async fn delete(state: &Shared, agent: reference::Agent) -> Result<Deleted, String> {
-    use agents::delete::client::execute::execute;
-    use agents::delete::client::request::Frame as Request;
-    use agents::delete::server::response::Frame as Answer;
-    let request = &Request { agent, relay: None };
-    match state.civilization.open(&state.client, "the puppet", |handle| async move { execute(&handle, request).await }).await? {
+/// Why a puppet is deleted.
+#[derive(Debug, Clone, Copy)]
+pub enum Why<'a> {
+    /// The agent it is of asked, with this reason.
+    Asked(&'a str),
+    /// Its making did not finish.
+    Unfinished,
+}
+
+/// Delete the puppet `agent` of `owner`: its container stopped, an eager
+/// one's kept no longer, and the tools that are its own gone with it.
+pub async fn delete(state: &Shared, owner: &Owner, agent: reference::Agent, why: Why<'_>) -> Result<Deleted, Fault> {
+    let justification = match why {
+        Why::Asked(reason) => format!("To delete a puppet of the agent {owner}. The agent's reason: {reason}"),
+        Why::Unfinished => format!("To delete a puppet for the agent {owner} whose making did not finish."),
+    };
+    asked!(state, agents::delete, "delete a puppet", Request { justification: Some(justification), relay: None, agent: agent.clone() }, {
         Answer::Deleted | Answer::NotFound => Ok(Deleted::Gone),
         Answer::Active => Ok(Deleted::Active),
-        Answer::Forbidden => Err("the civilization does not let this tool delete the puppet".to_string()),
-        Answer::Error(error) => Err(format!("the puppet could not be deleted: {}", error.0)),
-    }
+        Answer::InUse(_) => Err(Fault::Settled("a tool of the puppet's own is the authorizer of an account or a template, which has to name another first".to_string())),
+    })
 }
 
 #[cfg(test)]
@@ -307,11 +311,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    /// A tool template of the image `digest`.
-    fn tool(digest: &str) -> Tool {
-        serde_json::from_value(json!({ "image": { "digest": digest }, "extra_memory": 0, "extra_disk": 0, "arguments": {} })).expect("a template")
-    }
 
     #[test]
     fn both_puppets_images_are_released() {
@@ -323,13 +322,20 @@ mod tests {
     }
 
     #[test]
-    fn a_puppet_is_made_with_this_tool_and_nothing_else() {
-        let template = serde_json::to_value(template(Mode::Lazy, 0, 1024, tool("sha256:aa"))).expect("JSON");
-        assert_eq!(template["type"], "agent");
-        assert_eq!(template["image"], json!({ "digest": LAZY, "references": [{ "registry": REGISTRY, "name": "diverge/puppeteer-agent-lazy" }] }));
-        assert_eq!((template["extra_memory"].clone(), template["extra_disk"].clone()), (json!(0), json!(1024)));
-        assert_eq!(template["arguments"]["puppeteer"]["image"]["digest"], "sha256:aa");
-        assert_eq!(template["arguments"].as_object().map(|arguments| arguments.len()), Some(1));
+    fn a_puppets_template_names_this_tool_and_nothing_else() {
+        let template = serde_json::to_value(template(Mode::Lazy, 0, 1024, "own")).expect("JSON");
+        assert_eq!(
+            template,
+            json!({
+                "type": "agent",
+                "image": { "digest": LAZY, "references": [{ "registry": REGISTRY, "name": "diverge/puppeteer-agent-lazy" }] },
+                "extra_memory": 0,
+                "extra_disk": 1024,
+                "arguments": { "puppeteer": "own" },
+                "authorizer": { "template": "own" },
+                "tools": ["own"],
+            })
+        );
         // What is written is what a puppet reads.
         assert!(serde_json::from_value::<Arguments>(template["arguments"].clone()).is_ok());
     }
@@ -344,13 +350,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_is_given_by_its_templates_id_and_nothing_else_is_a_path() {
+    fn an_id_is_64_lowercase_hex_digits() {
         assert!(is_id(&"0f".repeat(32)));
         for no in ["", "abc", &"0F".repeat(32), &"0g".repeat(32), &format!("{}/name", "0f".repeat(30)), &"0f".repeat(33)] {
             assert!(!is_id(no), "{no}");
         }
-        assert_eq!(path(&"0f".repeat(32)), format!("/tools/{}", "0f".repeat(32)));
-        assert!(Refused::Forbidden.to_string().contains("`tools` argument"));
     }
 
     #[test]
